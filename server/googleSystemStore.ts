@@ -1,6 +1,5 @@
-import fs from 'fs';
-import path from 'path';
 import { google, type sheets_v4 } from 'googleapis';
+import { parseGoogleServiceAccountCredentials } from './db.ts';
 import type {
   AccountConfig,
   AuditLogRecord,
@@ -86,12 +85,8 @@ const SYSTEM_TABS = {
 
 export function isGoogleSystemSheetConfigured(): boolean {
   const sysId = process.env.GOOGLE_SYSTEM_SPREADSHEET_ID?.trim();
-  const rawJson = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
-  const keyPath = process.env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH?.trim();
-  const hasCreds =
-    Boolean(rawJson && rawJson.startsWith('{')) ||
-    Boolean(keyPath && fs.existsSync(path.resolve(keyPath)));
-  return Boolean(sysId && hasCreds);
+  if (!sysId) return false;
+  return parseGoogleServiceAccountCredentials() !== null;
 }
 
 function getSystemSpreadsheetId(): string {
@@ -101,16 +96,9 @@ function getSystemSpreadsheetId(): string {
 }
 
 function getSheetsClient(): sheets_v4.Sheets {
-  const rawJson = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
-  const keyPath = process.env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH?.trim();
-  let credentials: { client_email: string; private_key: string } | undefined;
-  if (rawJson && rawJson.startsWith('{')) {
-    credentials = JSON.parse(rawJson);
-  } else if (keyPath && fs.existsSync(path.resolve(keyPath))) {
-    credentials = JSON.parse(fs.readFileSync(path.resolve(keyPath), 'utf8'));
-  }
-  if (!credentials?.client_email || !credentials?.private_key) {
-    throw new Error('Google Service Account credentials are not configured.');
+  const credentials = parseGoogleServiceAccountCredentials();
+  if (!credentials) {
+    throw new Error('Google Service Account credentials are not configured or invalid JSON.');
   }
   const auth = new google.auth.GoogleAuth({
     credentials,
@@ -166,9 +154,8 @@ export async function ensureSystemSheetInitialized(): Promise<void> {
       })
     );
 
-    const existingTitles = new Set(
-      (meta.data.sheets || []).map((s) => s.properties?.title || '')
-    );
+    const existingSheets = meta.data.sheets || [];
+    const existingTitles = new Set(existingSheets.map((s) => s.properties?.title || ''));
 
     const addReqs: sheets_v4.Schema$Request[] = [];
     for (const tab of Object.values(SYSTEM_TABS)) {
@@ -182,6 +169,17 @@ export async function ensureSystemSheetInitialized(): Promise<void> {
           },
         });
       }
+    }
+
+    // If this is a brand-new blank spreadsheet with only Sheet1, remove Sheet1 after adding the 5 system tabs
+    const blankDefaultSheet =
+      existingSheets.length === 1 && existingSheets[0].properties?.title === 'Sheet1'
+        ? existingSheets[0].properties?.sheetId
+        : undefined;
+    if (addReqs.length > 0 && blankDefaultSheet !== undefined) {
+      addReqs.push({
+        deleteSheet: { sheetId: blankDefaultSheet },
+      });
     }
 
     if (addReqs.length > 0) {

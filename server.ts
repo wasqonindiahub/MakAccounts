@@ -4,6 +4,8 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { createExpressApp } from './server/app.ts';
 import { startDailyBackupScheduler } from './server/backup.ts';
+import { isGoogleServiceAccountConfigured } from './server/db.ts';
+import { useGoogleSystemStore } from './server/store.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -29,6 +31,12 @@ async function startServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(
       `[MAKAccounts] Server running on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'development'})`
+    );
+    console.log(
+      `[MAKAccounts] System Vault: ${useGoogleSystemStore() ? 'Google Sheets (GOOGLE_SYSTEM_SPREADSHEET_ID active)' : 'Local SQLite (data/makaccounts.db)'}`
+    );
+    console.log(
+      `[MAKAccounts] Google Service Account: ${isGoogleServiceAccountConfigured() ? 'Configured' : 'Not configured'}`
     );
   });
 }

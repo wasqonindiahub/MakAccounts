@@ -342,12 +342,44 @@ export async function ensureLocalSheetsInitialized(
   }
 }
 
-export function isGoogleServiceAccountConfigured(): boolean {
+export function parseGoogleServiceAccountCredentials(): {
+  client_email: string;
+  private_key: string;
+} | null {
   const rawJson = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
   const keyPath = process.env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH?.trim();
-  if (rawJson && rawJson.startsWith('{')) return true;
-  if (keyPath && fs.existsSync(path.resolve(keyPath))) return true;
-  return false;
+
+  let parsed: { client_email?: string; private_key?: string } | null = null;
+  if (rawJson) {
+    const cleaned =
+      (rawJson.startsWith("'") && rawJson.endsWith("'")) ||
+      (rawJson.startsWith('"') && rawJson.endsWith('"') && rawJson.includes('\\"'))
+        ? rawJson.slice(1, -1)
+        : rawJson;
+    if (cleaned.startsWith('{')) {
+      try {
+        parsed = JSON.parse(cleaned);
+      } catch {
+        parsed = null;
+      }
+    }
+  } else if (keyPath && fs.existsSync(path.resolve(keyPath))) {
+    try {
+      parsed = JSON.parse(fs.readFileSync(path.resolve(keyPath), 'utf8'));
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!parsed?.client_email || !parsed?.private_key) return null;
+  return {
+    client_email: parsed.client_email,
+    private_key: parsed.private_key.replace(/\\n/g, '\n'),
+  };
+}
+
+export function isGoogleServiceAccountConfigured(): boolean {
+  return parseGoogleServiceAccountCredentials() !== null;
 }
 
 interface AccountDbRow {

@@ -35,6 +35,7 @@ import {
   ensureLocalSheetsInitialized,
   getDb,
   isGoogleServiceAccountConfigured,
+  parseGoogleServiceAccountCredentials,
 } from '../db.ts';
 import { store, useGoogleSystemStore } from '../store.ts';
 import {
@@ -159,17 +160,9 @@ export function getGoogleClients(): {
   drive: drive_v3.Drive;
   serviceAccountEmail: string;
 } {
-  const rawJson = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
-  const keyPath = process.env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH?.trim();
+  const credentials = parseGoogleServiceAccountCredentials();
 
-  let credentials: { client_email: string; private_key: string } | undefined;
-  if (rawJson && rawJson.startsWith('{')) {
-    credentials = JSON.parse(rawJson);
-  } else if (keyPath && fs.existsSync(path.resolve(keyPath))) {
-    credentials = JSON.parse(fs.readFileSync(path.resolve(keyPath), 'utf8'));
-  }
-
-  if (!credentials?.client_email || !credentials?.private_key) {
+  if (!credentials) {
     throw new Error('Google Service Account credentials are not configured on the server.');
   }
 
