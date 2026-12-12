@@ -1,20 +1,22 @@
 /**
  * One-time / Admin CLI provisioning script for MAKAccounts.
- * Creates native 14-tab Google Spreadsheets (Summary + Dec-2026..Dec-2027) for all accounts
- * configured in the SQLite `accounts` table, sets view-only permissions for committee members
- * and editor permissions for service account + admin, and persists spreadsheet IDs in SQLite.
- *
  * Usage: npm run provision
  */
 import 'dotenv/config';
-import { getAllAccounts, getDb, isGoogleServiceAccountConfigured } from '../server/db.ts';
+import { isGoogleServiceAccountConfigured } from '../server/db.ts';
+import { store, useGoogleSystemStore } from '../server/store.ts';
 import { provisionAccountSheet, runAccountHealthCheck } from '../server/sheets/sheetEngine.ts';
 
 async function main() {
-  getDb();
-  const accounts = getAllAccounts();
+  await store.init();
+  const accounts = await store.listAccounts();
   console.log(`\nMAKAccounts Provisioning Tool`);
-  console.log(`Google Service Account configured: ${isGoogleServiceAccountConfigured() ? 'YES' : 'NO (local SQLite ledger mode)'}`);
+  console.log(
+    `Google Service Account configured: ${isGoogleServiceAccountConfigured() ? 'YES' : 'NO (local ledger mode)'}`
+  );
+  console.log(
+    `System data backend: ${useGoogleSystemStore() ? 'Google System Spreadsheet' : 'Local SQLite'}`
+  );
   console.log(`Accounts found: ${accounts.map((a) => `${a.code} (${a.display_name})`).join(', ')}\n`);
 
   for (const acc of accounts) {
@@ -26,7 +28,9 @@ async function main() {
       console.log(`  Spreadsheet URL: ${res.spreadsheetUrl}`);
     }
     const health = await runAccountHealthCheck(acc.code);
-    console.log(`  Health check across 13 months: ${health.overallOk ? 'PASS (all 13 months OK)' : 'ISSUES FOUND'}\n`);
+    console.log(
+      `  Health check across 13 months: ${health.overallOk ? 'PASS (all 13 months OK)' : 'ISSUES FOUND'}\n`
+    );
   }
 
   console.log('Provisioning complete.');

@@ -1,27 +1,21 @@
 /**
- * Automated ledger verification suite covering Master Prompt Section 9 Item 7:
- * 1. Feb-2027 (28 days), 30-day months (Apr-2027), 31-day months (Dec-2026)
- * 2. Multiple entries on one date (preserving order, inserting rows below date block)
- * 3. First and last day of month (Dec 1, Dec 31, Feb 1, Feb 28)
- * 4. Carry-forward across all 13 months
- * 5. Edit (in-place & date move) + Delete (extra row deleted vs main row cleared)
- * 6. Concurrent submissions (per-account lock serialization)
- * 7. Deliberately corrupted sheet detection & write rejection
- * 8. Account isolation (MA vs SF never mix)
+ * Automated ledger verification suite covering Master Prompt Section 9 Item 7
+ * (verified against the new async libSQL/Turso database & distributed lock engine).
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// Use an isolated temporary SQLite database for tests
 const tmpDbPath = path.join(os.tmpdir(), `makaccounts-test-${Date.now()}.db`);
 process.env.SQLITE_DB_PATH = tmpDbPath;
-// Ensure local engine runs during automated unit test
+delete process.env.TURSO_DATABASE_URL;
+delete process.env.TURSO_AUTH_TOKEN;
+delete process.env.GOOGLE_SYSTEM_SPREADSHEET_ID;
 delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
 delete process.env.GOOGLE_SERVICE_ACCOUNT_KEY_PATH;
 
-import { getDb } from '../server/db.ts';
+import { dbExecute, getDb } from '../server/db.ts';
 import {
   addEntry,
   deleteEntry,
@@ -36,7 +30,7 @@ import { generateMonthLedgerPdf } from '../server/pdfExport.ts';
 
 async function runTests() {
   const actor = { id: null, username: 'test-runner' };
-  getDb();
+  await getDb();
 
   console.log('1. Checking baseline row counts (31-day Dec-2026, 28-day Feb-2027, 30-day Apr-2027)...');
   const dec0 = await readMonthLedger('MA', 'Dec-2026');
@@ -89,7 +83,6 @@ async function runTests() {
   }, actor);
   assert.equal(r3.insertedRow, false);
 
-  // Second entry on Dec-31 (last day of month!)
   const r4 = await addEntry('MA', {
     date: '2026-12-31',
     particulars: 'Security Guard Agency Monthly Bill',
@@ -99,7 +92,7 @@ async function runTests() {
     amount: 25000,
   }, actor);
   assert.equal(r4.insertedRow, true);
-  assert.equal(r4.ledger.rows.length, 33); // 31 + 2 inserted
+  assert.equal(r4.ledger.rows.length, 33);
   assert.equal(r4.ledger.totalRowNumber, 40);
   assert.equal(r4.ledger.dateCheck.ok, true);
   assert.equal(r4.ledger.totalReceipts, 11000);
@@ -127,12 +120,10 @@ async function runTests() {
   assert.equal(febLast.ledger.closingBalance, 85049.25);
   assert.equal(febLast.ledger.dateCheck.ok, true);
 
-  // Verify carry-forward all the way to Dec-2027
   const dec2027 = await readMonthLedger('MA', 'Dec-2027');
   assert.equal(dec2027.openingBalance, 85049.25);
   assert.equal(dec2027.closingBalance, 85049.25);
 
-  // Verify SF account was completely untouched (strict isolation)
   const sfSummary = await readAccountSummary('SF');
   assert.equal(sfSummary.openingBalanceDec2026, 500000);
   assert.equal(sfSummary.currentBalance, 500000);
@@ -168,13 +159,11 @@ async function runTests() {
   const afterEdit = await readMonthLedger('MA', 'Dec-2026');
   assert.equal(afterEdit.totalReceipts, 11500);
 
-  // Delete extra row 8 -> row removed completely
   const delExtra = await deleteEntry('MA', 'Dec-2026', 8, 'Reversed duplicate posting', actor);
   assert.equal(delExtra.deletedRowCompletely, true);
   assert.equal(delExtra.ledger.rows.length, 32);
   assert.equal(delExtra.ledger.dateCheck.ok, true);
 
-  // Delete main row 7 (now the only row on Dec-01) -> B:F cleared, row NOT deleted
   const delMain = await deleteEntry('MA', 'Dec-2026', 7, 'Cancelled receipt', actor);
   assert.equal(delMain.deletedRowCompletely, false);
   assert.equal(delMain.ledger.rows.length, 32);
@@ -196,7 +185,7 @@ async function runTests() {
   );
   const aprAfter = await readMonthLedger('MA', 'Apr-2027');
   assert.equal(aprAfter.entryCount, 5);
-  assert.equal(aprAfter.rows.length, 34); // 30 + 4 inserted rows
+  assert.equal(aprAfter.rows.length, 34);
   assert.equal(aprAfter.totalReceipts, 15000);
   assert.equal(aprAfter.dateCheck.ok, true);
 
@@ -211,12 +200,11 @@ async function runTests() {
   assert.equal(healthOk.months.length, 13);
 
   console.log('10. Testing deliberately corrupted sheet detection & write rejection...');
-  const db = getDb();
-  db.prepare(`
-    UPDATE ledger_sheets
-    SET structure_corrupted = 1, corruption_reason = 'Simulated unauthorized edit to Row 5 headers'
-    WHERE account_code = 'MA' AND month_tab = 'May-2027'
-  `).run();
+  await dbExecute(
+    `UPDATE ledger_sheets
+     SET structure_corrupted = 1, corruption_reason = 'Simulated unauthorized edit to Row 5 headers'
+     WHERE account_code = 'MA' AND month_tab = 'May-2027'`
+  );
 
   let corruptionBlocked = false;
   try {
@@ -238,12 +226,11 @@ async function runTests() {
   const mayHealth = healthCorrupted.months.find((m) => m.monthTab === 'May-2027')!;
   assert.equal(mayHealth.structureOk, false);
 
-  // Repair via reprovision
   await provisionAccountSheet('MA', actor, { resetLocalData: false });
   const healthRepaired = await runAccountHealthCheck('MA');
   assert.equal(healthRepaired.overallOk, true);
 
-  console.log('\nALL 10 VERIFICATION SUITES PASSED!');
+  console.log('\nALL 10 VERIFICATION SUITES PASSED (libSQL / Vercel-ready engine)!');
   try {
     fs.unlinkSync(tmpDbPath);
   } catch {

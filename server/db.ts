@@ -1,42 +1,114 @@
-import Database from 'better-sqlite3';
+import { createClient, type Client, type InValue, type ResultSet } from '@libsql/client';
 import fs from 'fs';
 import path from 'path';
+import { pathToFileURL } from 'url';
 import { FY_MONTHS, getAllDatesInMonth } from '../src/shared/constants.ts';
 import type { AccountConfig } from '../src/shared/types.ts';
 
-const DB_PATH = process.env.SQLITE_DB_PATH
-  ? path.resolve(process.env.SQLITE_DB_PATH)
-  : path.resolve(process.cwd(), 'data', 'makaccounts.db');
-
-export function getDbPath(): string {
-  return DB_PATH;
+export function isRunningOnVercel(): boolean {
+  return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 }
 
-let dbInstance: Database.Database | null = null;
+export function isTursoConfigured(): boolean {
+  return Boolean(process.env.TURSO_DATABASE_URL?.trim());
+}
 
-export function getDb(): Database.Database {
-  if (dbInstance) return dbInstance;
+export function getLocalDbPath(): string {
+  if (process.env.SQLITE_DB_PATH?.trim()) {
+    return path.resolve(process.env.SQLITE_DB_PATH.trim());
+  }
+  if (isRunningOnVercel()) {
+    // Vercel serverless filesystem is read-only except /tmp
+    return path.join('/tmp', 'makaccounts.db');
+  }
+  return path.resolve(process.cwd(), 'data', 'makaccounts.db');
+}
 
-  const dir = path.dirname(DB_PATH);
+let clientInstance: Client | null = null;
+let initPromise: Promise<Client> | null = null;
+
+function createDbClient(): Client {
+  const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
+  const tursoToken = process.env.TURSO_AUTH_TOKEN?.trim();
+
+  if (tursoUrl) {
+    return createClient({
+      url: tursoUrl,
+      authToken: tursoToken || undefined,
+    });
+  }
+
+  if (isRunningOnVercel()) {
+    console.warn(
+      '[MAKAccounts] TURSO_DATABASE_URL is not set on Vercel. Using ephemeral /tmp/makaccounts.db — configure Turso in Vercel Environment Variables for persistent storage.'
+    );
+  }
+
+  const dbPath = getLocalDbPath();
+  const dir = path.dirname(dbPath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
 
-  const db = new Database(DB_PATH);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.pragma('busy_timeout = 5000');
-
-  initializeSchema(db);
-  seedDefaultAccounts(db);
-
-  dbInstance = db;
-  return db;
+  return createClient({
+    url: pathToFileURL(dbPath).href,
+  });
 }
 
-function initializeSchema(db: Database.Database): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS accounts (
+export async function getDb(): Promise<Client> {
+  if (clientInstance && initPromise) {
+    await initPromise;
+    return clientInstance;
+  }
+  if (!initPromise) {
+    initPromise = (async () => {
+      const client = createDbClient();
+      clientInstance = client;
+      await initializeSchema(client);
+      await seedDefaultAccounts(client);
+      return client;
+    })();
+  }
+  return initPromise;
+}
+
+export async function dbExecute(sql: string, args: InValue[] = []): Promise<ResultSet> {
+  const db = await getDb();
+  return db.execute({ sql, args });
+}
+
+export async function dbQueryAll<T>(sql: string, args: InValue[] = []): Promise<T[]> {
+  const res = await dbExecute(sql, args);
+  return res.rows.map((row) => ({ ...row }) as unknown as T);
+}
+
+export async function dbQueryOne<T>(sql: string, args: InValue[] = []): Promise<T | undefined> {
+  const res = await dbExecute(sql, args);
+  const first = res.rows[0];
+  return first ? ({ ...first } as unknown as T) : undefined;
+}
+
+export async function dbBatch(
+  statements: Array<{ sql: string; args?: InValue[] }>
+): Promise<ResultSet[]> {
+  const db = await getDb();
+  return db.batch(
+    statements.map((s) => ({ sql: s.sql, args: s.args ?? [] })),
+    'write'
+  );
+}
+
+async function initializeSchema(db: Client): Promise<void> {
+  if (!isTursoConfigured()) {
+    await db.execute('PRAGMA journal_mode = WAL');
+    await db.execute('PRAGMA foreign_keys = ON');
+    await db.execute('PRAGMA busy_timeout = 5000');
+  } else {
+    await db.execute('PRAGMA foreign_keys = ON');
+  }
+
+  const ddlStatements = [
+    `CREATE TABLE IF NOT EXISTS accounts (
       code TEXT PRIMARY KEY,
       display_name TEXT NOT NULL,
       sheet_title TEXT NOT NULL,
@@ -48,9 +120,8 @@ function initializeSchema(db: Database.Database): void {
       accent_color TEXT NOT NULL DEFAULT '#0F766E',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS users (
+    )`,
+    `CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT NOT NULL UNIQUE COLLATE NOCASE,
       password_hash TEXT NOT NULL,
@@ -60,11 +131,11 @@ function initializeSchema(db: Database.Database): void {
       must_change_password INTEGER NOT NULL DEFAULT 0,
       failed_attempts INTEGER NOT NULL DEFAULT 0,
       locked_until TEXT,
+      session_version INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS sessions (
+    )`,
+    `CREATE TABLE IF NOT EXISTS sessions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       token_hash TEXT NOT NULL UNIQUE,
@@ -74,11 +145,10 @@ function initializeSchema(db: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       last_activity_at TEXT NOT NULL DEFAULT (datetime('now')),
       expires_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
-    CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
-
-    CREATE TABLE IF NOT EXISTS audit_log (
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash)`,
+    `CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)`,
+    `CREATE TABLE IF NOT EXISTS audit_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       account TEXT NOT NULL,
       month_tab TEXT NOT NULL,
@@ -90,10 +160,9 @@ function initializeSchema(db: Database.Database): void {
       username TEXT NOT NULL DEFAULT 'system',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       reason TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_audit_log_account ON audit_log(account, created_at DESC);
-
-    CREATE TABLE IF NOT EXISTS login_events (
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_audit_log_account ON audit_log(account, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS login_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT NOT NULL,
       user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -102,10 +171,9 @@ function initializeSchema(db: Database.Database): void {
       user_agent TEXT NOT NULL DEFAULT '',
       reason TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE INDEX IF NOT EXISTS idx_login_events_created ON login_events(created_at DESC);
-
-    CREATE TABLE IF NOT EXISTS ledger_sheets (
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_login_events_created ON login_events(created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS ledger_sheets (
       account_code TEXT NOT NULL REFERENCES accounts(code) ON DELETE CASCADE,
       month_tab TEXT NOT NULL,
       sheet_title TEXT NOT NULL,
@@ -115,9 +183,8 @@ function initializeSchema(db: Database.Database): void {
       corruption_reason TEXT,
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       PRIMARY KEY (account_code, month_tab)
-    );
-
-    CREATE TABLE IF NOT EXISTS ledger_rows (
+    )`,
+    `CREATE TABLE IF NOT EXISTS ledger_rows (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       account_code TEXT NOT NULL REFERENCES accounts(code) ON DELETE CASCADE,
       month_tab TEXT NOT NULL,
@@ -131,11 +198,10 @@ function initializeSchema(db: Database.Database): void {
       expense REAL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE (account_code, month_tab, sheet_row)
-    );
-    CREATE INDEX IF NOT EXISTS idx_ledger_rows_lookup ON ledger_rows(account_code, month_tab, sheet_row);
-    CREATE INDEX IF NOT EXISTS idx_ledger_rows_voucher ON ledger_rows(account_code, voucher_no);
-
-    CREATE TABLE IF NOT EXISTS backups (
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_ledger_rows_lookup ON ledger_rows(account_code, month_tab, sheet_row)`,
+    `CREATE INDEX IF NOT EXISTS idx_ledger_rows_voucher ON ledger_rows(account_code, voucher_no)`,
+    `CREATE TABLE IF NOT EXISTS backups (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       account_code TEXT NOT NULL,
       backend_type TEXT NOT NULL,
@@ -144,11 +210,28 @@ function initializeSchema(db: Database.Database): void {
       notes TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       triggered_by TEXT NOT NULL DEFAULT 'system'
-    );
-  `);
+    )`,
+    `CREATE TABLE IF NOT EXISTS write_locks (
+      account_code TEXT PRIMARY KEY,
+      owner_token TEXT NOT NULL,
+      acquired_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    )`,
+  ];
+
+  await db.batch(
+    ddlStatements.map((sql) => ({ sql, args: [] })),
+    'write'
+  );
+
+  try {
+    await db.execute('ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1');
+  } catch {
+    // Column already exists
+  }
 }
 
-function seedDefaultAccounts(db: Database.Database): void {
+async function seedDefaultAccounts(db: Client): Promise<void> {
   const defaultAccounts = [
     {
       code: 'MA',
@@ -168,37 +251,45 @@ function seedDefaultAccounts(db: Database.Database): void {
     },
   ];
 
-  const insertAccount = db.prepare(`
-    INSERT OR IGNORE INTO accounts (code, display_name, sheet_title, balance_label, spreadsheet_id, spreadsheet_url, accent_color)
-    VALUES (@code, @display_name, @sheet_title, @balance_label, @spreadsheet_id, @spreadsheet_url, @accent_color)
-  `);
-
   for (const acc of defaultAccounts) {
     const spreadsheetUrl = acc.spreadsheet_id
       ? `https://docs.google.com/spreadsheets/d/${acc.spreadsheet_id}/edit`
       : null;
-    insertAccount.run({ ...acc, spreadsheet_url: spreadsheetUrl });
 
-    // If env var provides a spreadsheet_id and DB doesn't have one yet, sync it
+    await db.execute({
+      sql: `INSERT OR IGNORE INTO accounts (code, display_name, sheet_title, balance_label, spreadsheet_id, spreadsheet_url, accent_color)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        acc.code,
+        acc.display_name,
+        acc.sheet_title,
+        acc.balance_label,
+        acc.spreadsheet_id,
+        spreadsheetUrl,
+        acc.accent_color,
+      ],
+    });
+
     if (acc.spreadsheet_id) {
-      db.prepare(`
-        UPDATE accounts
-        SET spreadsheet_id = COALESCE(spreadsheet_id, ?),
-            spreadsheet_url = COALESCE(spreadsheet_url, ?)
-        WHERE code = ?
-      `).run(acc.spreadsheet_id, spreadsheetUrl, acc.code);
+      await db.execute({
+        sql: `UPDATE accounts
+              SET spreadsheet_id = COALESCE(spreadsheet_id, ?),
+                  spreadsheet_url = COALESCE(spreadsheet_url, ?)
+              WHERE code = ?`,
+        args: [acc.spreadsheet_id, spreadsheetUrl, acc.code],
+      });
     }
 
-    ensureLocalSheetsInitialized(db, acc.code, acc.sheet_title);
+    await ensureLocalSheetsInitialized(db, acc.code, acc.sheet_title, false);
   }
 }
 
-export function ensureLocalSheetsInitialized(
-  db: Database.Database,
+export async function ensureLocalSheetsInitialized(
+  db: Client,
   accountCode: string,
   sheetTitle: string,
   forceReset = false
-): void {
+): Promise<void> {
   const defaultHeaders = JSON.stringify([
     'Date',
     'Particulars / Description',
@@ -211,38 +302,44 @@ export function ensureLocalSheetsInitialized(
   ]);
   const openingLabel = 'Balance brought forward (Opening Balance)';
 
-  const checkSheet = db.prepare(
-    'SELECT COUNT(*) as cnt FROM ledger_sheets WHERE account_code = ? AND month_tab = ?'
-  );
-  const insertSheet = db.prepare(`
-    INSERT OR REPLACE INTO ledger_sheets (account_code, month_tab, sheet_title, headers_json, opening_label, structure_corrupted, corruption_reason, updated_at)
-    VALUES (?, ?, ?, ?, ?, 0, NULL, datetime('now'))
-  `);
-  const deleteRows = db.prepare(
-    'DELETE FROM ledger_rows WHERE account_code = ? AND month_tab = ?'
-  );
-  const insertRow = db.prepare(`
-    INSERT INTO ledger_rows (account_code, month_tab, sheet_row, day_key, is_main_row, particulars, mode, voucher_no, receipt, expense)
-    VALUES (?, ?, ?, ?, 1, '', '', '', NULL, NULL)
-  `);
-
-  const tx = db.transaction(() => {
-    for (const monthDef of FY_MONTHS) {
-      const existing = checkSheet.get(accountCode, monthDef.tabName) as { cnt: number };
-      if (!forceReset && existing.cnt > 0) continue;
-
-      insertSheet.run(accountCode, monthDef.tabName, sheetTitle, defaultHeaders, openingLabel);
-      deleteRows.run(accountCode, monthDef.tabName);
-
-      const dates = getAllDatesInMonth(monthDef);
-      dates.forEach((isoDate, idx) => {
-        const sheetRow = 7 + idx; // Rows 7 .. 6+D
-        insertRow.run(accountCode, monthDef.tabName, sheetRow, isoDate);
-      });
-    }
+  const existingSheetsRes = await db.execute({
+    sql: 'SELECT month_tab FROM ledger_sheets WHERE account_code = ?',
+    args: [accountCode],
   });
+  const existingSet = new Set(existingSheetsRes.rows.map((r) => String(r.month_tab)));
 
-  tx();
+  const stmts: Array<{ sql: string; args: InValue[] }> = [];
+  for (const monthDef of FY_MONTHS) {
+    if (!forceReset && existingSet.has(monthDef.tabName)) continue;
+
+    stmts.push({
+      sql: `INSERT OR REPLACE INTO ledger_sheets
+            (account_code, month_tab, sheet_title, headers_json, opening_label, structure_corrupted, corruption_reason, updated_at)
+            VALUES (?, ?, ?, ?, ?, 0, NULL, datetime('now'))`,
+      args: [accountCode, monthDef.tabName, sheetTitle, defaultHeaders, openingLabel],
+    });
+    stmts.push({
+      sql: 'DELETE FROM ledger_rows WHERE account_code = ? AND month_tab = ?',
+      args: [accountCode, monthDef.tabName],
+    });
+
+    const dates = getAllDatesInMonth(monthDef);
+    dates.forEach((isoDate, idx) => {
+      stmts.push({
+        sql: `INSERT INTO ledger_rows
+              (account_code, month_tab, sheet_row, day_key, is_main_row, particulars, mode, voucher_no, receipt, expense)
+              VALUES (?, ?, ?, ?, 1, '', '', '', NULL, NULL)`,
+        args: [accountCode, monthDef.tabName, 7 + idx, isoDate],
+      });
+    });
+  }
+
+  if (stmts.length > 0) {
+    // Batch in chunks of 250 statements for clean execution on Turso HTTP
+    for (let i = 0; i < stmts.length; i += 250) {
+      await db.batch(stmts.slice(i, i + 250), 'write');
+    }
+  }
 }
 
 export function isGoogleServiceAccountConfigured(): boolean {
@@ -268,27 +365,27 @@ interface AccountDbRow {
 export function mapAccountRow(row: AccountDbRow): AccountConfig {
   const googleReady = isGoogleServiceAccountConfigured() && Boolean(row.spreadsheet_id);
   return {
-    code: row.code,
-    display_name: row.display_name,
-    sheet_title: row.sheet_title,
-    balance_label: row.balance_label,
-    spreadsheet_id: row.spreadsheet_id,
-    spreadsheet_url: row.spreadsheet_url,
-    opening_balance: row.opening_balance,
+    code: String(row.code),
+    display_name: String(row.display_name),
+    sheet_title: String(row.sheet_title),
+    balance_label: String(row.balance_label),
+    spreadsheet_id: row.spreadsheet_id ? String(row.spreadsheet_id) : null,
+    spreadsheet_url: row.spreadsheet_url ? String(row.spreadsheet_url) : null,
+    opening_balance: Number(row.opening_balance ?? 0),
     opening_balance_locked: Boolean(row.opening_balance_locked),
-    accent_color: row.accent_color,
+    accent_color: String(row.accent_color || '#0F766E'),
     backend_mode: googleReady ? 'google_sheets' : 'local_ledger',
   };
 }
 
-export function getAllAccounts(): AccountConfig[] {
-  const db = getDb();
-  const rows = db.prepare('SELECT * FROM accounts ORDER BY created_at ASC, code ASC').all() as AccountDbRow[];
+export async function getAllAccounts(): Promise<AccountConfig[]> {
+  const rows = await dbQueryAll<AccountDbRow>(
+    'SELECT * FROM accounts ORDER BY created_at ASC, code ASC'
+  );
   return rows.map(mapAccountRow);
 }
 
-export function getAccountByCode(code: string): AccountConfig | null {
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM accounts WHERE code = ?').get(code) as AccountDbRow | undefined;
+export async function getAccountByCode(code: string): Promise<AccountConfig | null> {
+  const row = await dbQueryOne<AccountDbRow>('SELECT * FROM accounts WHERE code = ?', [code]);
   return row ? mapAccountRow(row) : null;
 }

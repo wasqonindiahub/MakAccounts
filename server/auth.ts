@@ -1,8 +1,9 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
-import { getAllAccounts, getDb } from './db.ts';
-import type { UserPublic, UserRole } from '../src/shared/types.ts';
+import { isRunningOnVercel } from './db.ts';
+import { store, type StoredUserRow } from './store.ts';
+import type { UserPublic } from '../src/shared/types.ts';
 
 export const BCRYPT_ROUNDS = 12;
 export const MIN_PASSWORD_LENGTH = 10;
@@ -12,53 +13,31 @@ export const ABSOLUTE_TIMEOUT_MS = 8 * 60 * 60 * 1000; // 8 hours
 export const MAX_FAILED_ATTEMPTS = 5;
 export const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 
-// Server-side secret for HMAC signing session tokens (in-memory fallback if env unset)
+// Server-side secret for HMAC-SHA256 signing session cookies (set SESSION_SECRET in Vercel env vars)
 const SESSION_SIGNING_SECRET =
   process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 
 export interface AuthenticatedRequest extends Request {
   user?: UserPublic;
-  sessionId?: number;
   csrfToken?: string;
 }
 
-interface UserDbRow {
-  id: number;
-  username: string;
-  password_hash: string;
-  role: UserRole;
-  allowed_accounts: string;
-  is_active: number;
-  must_change_password: number;
-  failed_attempts: number;
-  locked_until: string | null;
-  created_at: string;
+interface SignedSessionPayload {
+  uid: number;
+  ver: number;
+  csrf: string;
+  iat: number; // issued-at timestamp (ms)
+  act: number; // last-activity timestamp (ms)
 }
 
-interface SessionJoinRow extends UserDbRow {
-  session_id: number;
-  csrf_token: string;
-  last_activity_at: string;
-  expires_at: string;
-}
-
-export function mapUserPublic(row: UserDbRow, includeSecurity = false): UserPublic {
-  let allowed: string[] = [];
-  try {
-    const parsed = JSON.parse(row.allowed_accounts);
-    if (Array.isArray(parsed)) {
-      allowed = parsed.filter((x): x is string => typeof x === 'string');
-    }
-  } catch {
-    allowed = [];
-  }
+export function mapUserPublic(row: StoredUserRow, includeSecurity = false): UserPublic {
   const base: UserPublic = {
     id: row.id,
     username: row.username,
     role: row.role,
-    allowed_accounts: allowed,
-    is_active: Boolean(row.is_active),
-    must_change_password: Boolean(row.must_change_password),
+    allowed_accounts: row.allowed_accounts,
+    is_active: row.is_active,
+    must_change_password: row.must_change_password,
     created_at: row.created_at,
   };
   if (includeSecurity) {
@@ -86,19 +65,53 @@ export function validatePasswordStrength(password: string): string | null {
   return null;
 }
 
-function hashSessionToken(rawToken: string): string {
-  return crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(rawToken).digest('hex');
+function signPayload(payload: SignedSessionPayload): string {
+  const data = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(data)
+    .digest('base64url');
+  return `${data}.${sig}`;
 }
 
-export function hasAnyUsers(): boolean {
-  const db = getDb();
-  const row = db.prepare('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number };
-  return row.cnt > 0;
+function verifySignedToken(token: string): SignedSessionPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [data, sig] = parts;
+  if (!data || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(data)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as SignedSessionPayload;
+    if (
+      typeof parsed.uid !== 'number' ||
+      typeof parsed.ver !== 'number' ||
+      typeof parsed.csrf !== 'string' ||
+      typeof parsed.iat !== 'number' ||
+      typeof parsed.act !== 'number'
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
-/**
- * Bootstrap initial admin from environment variables if configured and no users exist yet.
- */
+export async function hasAnyUsers(): Promise<boolean> {
+  return (await store.countUsers()) > 0;
+}
+
 export async function bootstrapEnvAdminIfConfigured(): Promise<void> {
   const envUser = process.env.INITIAL_ADMIN_USERNAME?.trim();
   const envPass = process.env.INITIAL_ADMIN_PASSWORD?.trim();
@@ -107,15 +120,15 @@ export async function bootstrapEnvAdminIfConfigured(): Promise<void> {
     console.warn('[MAKAccounts] INITIAL_ADMIN_PASSWORD is shorter than 10 characters; skipping env bootstrap.');
     return;
   }
-  if (hasAnyUsers()) return;
+  if (await hasAnyUsers()) return;
 
-  const db = getDb();
   const hash = await hashPassword(envPass);
-  const allCodes = getAllAccounts().map((a) => a.code);
-  db.prepare(`
-    INSERT INTO users (username, password_hash, role, allowed_accounts, is_active, must_change_password)
-    VALUES (?, ?, 'admin', ?, 1, 0)
-  `).run(envUser, hash, JSON.stringify(allCodes));
+  const allCodes = (await store.listAccounts()).map((a) => a.code);
+  await store.createInitialAdminIfEmpty({
+    username: envUser,
+    password_hash: hash,
+    allowed_accounts: allCodes,
+  });
 }
 
 export function getClientIp(req: Request): string {
@@ -126,84 +139,64 @@ export function getClientIp(req: Request): string {
   return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
-// In-memory sliding-window IP rate limiter for login attempts
-const loginAttemptsByIp = new Map<string, number[]>();
-const IP_WINDOW_MS = 15 * 60 * 1000;
-const MAX_IP_ATTEMPTS = 20;
+export async function checkLoginRateLimit(ip: string): Promise<{ allowed: boolean }> {
+  const recentFails = await store.countRecentFailedLoginsByIp(ip, 15 * 60 * 1000);
+  return { allowed: recentFails < 20 };
+}
 
-export function checkLoginRateLimit(ip: string): { allowed: boolean; retryAfterSec?: number } {
+export function createSignedSession(user: StoredUserRow): {
+  signedToken: string;
+  csrfToken: string;
+  expiresAt: Date;
+} {
   const now = Date.now();
-  const timestamps = (loginAttemptsByIp.get(ip) || []).filter((t) => now - t < IP_WINDOW_MS);
-  if (timestamps.length >= MAX_IP_ATTEMPTS) {
-    const oldest = timestamps[0];
-    const retryAfterSec = Math.ceil((oldest + IP_WINDOW_MS - now) / 1000);
-    loginAttemptsByIp.set(ip, timestamps);
-    return { allowed: false, retryAfterSec };
-  }
-  timestamps.push(now);
-  loginAttemptsByIp.set(ip, timestamps);
-  return { allowed: true };
-}
-
-export function createSession(
-  userId: number,
-  ip: string,
-  userAgent: string
-): { rawToken: string; csrfToken: string; expiresAt: Date } {
-  const db = getDb();
-  const rawToken = crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashSessionToken(rawToken);
   const csrfToken = crypto.randomBytes(24).toString('hex');
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + ABSOLUTE_TIMEOUT_MS);
-
-  db.prepare(`
-    INSERT INTO sessions (user_id, token_hash, csrf_token, ip_address, user_agent, created_at, last_activity_at, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    userId,
-    tokenHash,
+  const signedToken = signPayload({
+    uid: user.id,
+    ver: user.session_version,
+    csrf: csrfToken,
+    iat: now,
+    act: now,
+  });
+  return {
+    signedToken,
     csrfToken,
-    ip,
-    userAgent.slice(0, 250),
-    now.toISOString(),
-    now.toISOString(),
-    expiresAt.toISOString()
-  );
-
-  // Prune expired sessions opportunistically
-  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now.toISOString());
-
-  return { rawToken, csrfToken, expiresAt };
+    expiresAt: new Date(now + ABSOLUTE_TIMEOUT_MS),
+  };
 }
 
-export function setSessionCookie(req: Request, res: Response, rawToken: string, expiresAt: Date): void {
+function getCookieSameSiteMode(isHttps: boolean): 'strict' | 'none' {
+  const envSameSite = (process.env.COOKIE_SAMESITE || '').trim().toLowerCase();
+  if (envSameSite === 'strict') return 'strict';
+  if (envSameSite === 'none') return 'none';
+  if (isRunningOnVercel() || !isHttps) return 'strict';
+  return 'none';
+}
+
+export function setSessionCookie(req: Request, res: Response, token: string, expiresAt: Date): void {
   const isHttps =
     req.secure ||
     req.headers['x-forwarded-proto'] === 'https' ||
+    isRunningOnVercel() ||
     (process.env.APP_URL || '').startsWith('https://');
 
-  const envSameSite = (process.env.COOKIE_SAMESITE || '').trim().toLowerCase();
-  const useStrict = envSameSite === 'strict';
+  const mode = getCookieSameSiteMode(isHttps);
 
   const parts = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
     `Expires=${expiresAt.toUTCString()}`,
     `Max-Age=${Math.floor(ABSOLUTE_TIMEOUT_MS / 1000)}`,
   ];
 
-  if (useStrict) {
+  if (mode === 'strict') {
     parts.push('SameSite=Strict');
     if (isHttps) parts.push('Secure');
-  } else if (isHttps) {
-    // Embedded HTTPS iframe compatibility + Partitioned CHIPS protection
+  } else {
     parts.push('SameSite=None');
     parts.push('Secure');
     parts.push('Partitioned');
-  } else {
-    parts.push('SameSite=Strict');
   }
 
   res.setHeader('Set-Cookie', parts.join('; '));
@@ -213,9 +206,10 @@ export function clearSessionCookie(req: Request, res: Response): void {
   const isHttps =
     req.secure ||
     req.headers['x-forwarded-proto'] === 'https' ||
+    isRunningOnVercel() ||
     (process.env.APP_URL || '').startsWith('https://');
-  const envSameSite = (process.env.COOKIE_SAMESITE || '').trim().toLowerCase();
-  const useStrict = envSameSite === 'strict';
+
+  const mode = getCookieSameSiteMode(isHttps);
 
   const parts = [
     `${SESSION_COOKIE_NAME}=`,
@@ -225,110 +219,60 @@ export function clearSessionCookie(req: Request, res: Response): void {
     'Max-Age=0',
   ];
 
-  if (useStrict) {
+  if (mode === 'strict') {
     parts.push('SameSite=Strict');
     if (isHttps) parts.push('Secure');
-  } else if (isHttps) {
+  } else {
     parts.push('SameSite=None');
     parts.push('Secure');
     parts.push('Partitioned');
-  } else {
-    parts.push('SameSite=Strict');
   }
 
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-export function deleteSessionByToken(rawToken: string): void {
-  const db = getDb();
-  const tokenHash = hashSessionToken(rawToken);
-  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
-}
+export async function attachSession(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const rawCookie = req.cookies?.[SESSION_COOKIE_NAME];
+    if (!rawCookie || typeof rawCookie !== 'string') {
+      return next();
+    }
 
-export function deleteAllSessionsForUser(userId: number): void {
-  const db = getDb();
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
-}
+    const payload = verifySignedToken(rawCookie);
+    if (!payload) {
+      clearSessionCookie(req, res);
+      return next();
+    }
 
-export function recordLoginEvent(params: {
-  username: string;
-  userId: number | null;
-  success: boolean;
-  ip: string;
-  userAgent: string;
-  reason?: string;
-}): void {
-  const db = getDb();
-  db.prepare(`
-    INSERT INTO login_events (username, user_id, success, ip_address, user_agent, reason)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(
-    params.username,
-    params.userId,
-    params.success ? 1 : 0,
-    params.ip,
-    params.userAgent.slice(0, 250),
-    params.reason || null
-  );
-}
+    const now = Date.now();
+    // Enforce absolute (8h) and idle (30m) timeouts
+    if (now - payload.iat > ABSOLUTE_TIMEOUT_MS || now - payload.act > IDLE_TIMEOUT_MS) {
+      clearSessionCookie(req, res);
+      return next();
+    }
 
-export function attachSession(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const rawToken = req.cookies?.[SESSION_COOKIE_NAME];
-  if (!rawToken || typeof rawToken !== 'string') {
-    return next();
+    const userRow = await store.getUserById(payload.uid);
+    if (!userRow || !userRow.is_active || userRow.session_version !== payload.ver) {
+      clearSessionCookie(req, res);
+      return next();
+    }
+
+    // Refresh sliding idle activity timestamp every 2 minutes
+    if (now - payload.act > 2 * 60 * 1000) {
+      const refreshedToken = signPayload({ ...payload, act: now });
+      setSessionCookie(req, res, refreshedToken, new Date(payload.iat + ABSOLUTE_TIMEOUT_MS));
+    }
+
+    req.user = mapUserPublic(userRow);
+    req.csrfToken = payload.csrf;
+    next();
+  } catch (err) {
+    next(err);
   }
-
-  const db = getDb();
-  const tokenHash = hashSessionToken(rawToken);
-  const row = db
-    .prepare(`
-      SELECT
-        s.id as session_id,
-        s.csrf_token,
-        s.last_activity_at,
-        s.expires_at,
-        u.id,
-        u.username,
-        u.password_hash,
-        u.role,
-        u.allowed_accounts,
-        u.is_active,
-        u.must_change_password,
-        u.failed_attempts,
-        u.locked_until,
-        u.created_at
-      FROM sessions s
-      JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = ?
-    `)
-    .get(tokenHash) as SessionJoinRow | undefined;
-
-  if (!row) {
-    clearSessionCookie(req, res);
-    return next();
-  }
-
-  const nowMs = Date.now();
-  const expiresMs = new Date(row.expires_at).getTime();
-  const lastActMs = new Date(row.last_activity_at).getTime();
-
-  // Check absolute timeout, idle timeout, and active flag
-  if (!row.is_active || nowMs > expiresMs || nowMs - lastActMs > IDLE_TIMEOUT_MS) {
-    db.prepare('DELETE FROM sessions WHERE id = ?').run(row.session_id);
-    clearSessionCookie(req, res);
-    return next();
-  }
-
-  // Refresh idle timeout activity timestamp
-  db.prepare('UPDATE sessions SET last_activity_at = ? WHERE id = ?').run(
-    new Date(nowMs).toISOString(),
-    row.session_id
-  );
-
-  req.user = mapUserPublic(row);
-  req.sessionId = row.session_id;
-  req.csrfToken = row.csrf_token;
-  next();
 }
 
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -339,7 +283,11 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   next();
 }
 
-export function requirePasswordChanged(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+export function requirePasswordChanged(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
   if (!req.user) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -371,7 +319,10 @@ export function verifyCsrf(req: AuthenticatedRequest, res: Response, next: NextF
     return next();
   }
 
-  // Verify Origin if present matches Host / X-Forwarded-Host
+  if (req.path === '/cron/backup') {
+    return next();
+  }
+
   const origin = req.headers.origin;
   const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
   if (origin && host) {
@@ -387,7 +338,6 @@ export function verifyCsrf(req: AuthenticatedRequest, res: Response, next: NextF
     }
   }
 
-  // For authenticated state-changing routes, verify session-bound CSRF token
   if (req.csrfToken) {
     const headerToken = req.headers['x-csrf-token'];
     if (
@@ -399,7 +349,6 @@ export function verifyCsrf(req: AuthenticatedRequest, res: Response, next: NextF
       return;
     }
   } else {
-    // Unauthenticated POST (login/setup) still requires X-Requested-With custom header
     const xrw = req.headers['x-requested-with'];
     if (xrw !== 'XMLHttpRequest') {
       res.status(403).json({ error: 'Missing required request header.' });
