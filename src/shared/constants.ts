@@ -237,6 +237,49 @@ export function getDayOfMonth(isoDate: string): number {
 }
 
 /**
+ * Format an ISO / SQLite UTC timestamp into Indian Standard Time (Asia/Kolkata).
+ * Example: "12 Dec 2026, 02:46:44 pm"
+ */
+export function formatIST(
+  iso: string | Date | null | undefined,
+  options?: { includeSeconds?: boolean }
+): string {
+  if (!iso) return '—';
+  const includeSeconds = options?.includeSeconds ?? true;
+  let d: Date;
+  if (iso instanceof Date) {
+    d = iso;
+  } else {
+    const trimmed = iso.trim();
+    const hasZone = /([zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed);
+    const normalized = trimmed.includes('T')
+      ? hasZone
+        ? trimmed
+        : `${trimmed}Z`
+      : `${trimmed.replace(' ', 'T')}Z`;
+    d = new Date(normalized);
+    if (Number.isNaN(d.getTime())) return iso;
+  }
+  return d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(includeSeconds ? { second: '2-digit' } : {}),
+    hour12: true,
+  });
+}
+
+/**
+ * Current calendar date (YYYY-MM-DD) in Indian Standard Time (Asia/Kolkata).
+ */
+export function getTodayISOInIST(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(date);
+}
+
+/**
  * Format numeric amount in Indian Rupee grouping with 2 decimal places.
  * Example: 123456.5 -> "1,23,456.50", -500 -> "-500.00"
  */

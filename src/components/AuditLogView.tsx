@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import type { FinancialYearConfig } from '../shared/constants.ts';
+import { formatIST, type FinancialYearConfig } from '../shared/constants.ts';
 import type { AccountConfig, AuditLogRecord, LoginEventRecord } from '../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { Button, Select } from './ui/primitives.tsx';
@@ -148,7 +148,7 @@ export function AuditLogView({ accounts, fy }: AuditLogViewProps) {
             <table className="w-full text-left border-collapse min-w-[900px]">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-900 text-white text-xs">
-                  <th className="py-2.5 px-4 font-semibold w-40">Timestamp (UTC)</th>
+                  <th className="py-2.5 px-4 font-semibold w-48">Timestamp (IST)</th>
                   <th className="py-2.5 px-4 font-semibold w-28">User</th>
                   <th className="py-2.5 px-4 font-semibold w-24">Account</th>
                   <th className="py-2.5 px-4 font-semibold w-32">Tab / Row</th>
@@ -168,7 +168,7 @@ export function AuditLogView({ accounts, fy }: AuditLogViewProps) {
                   logs.map((log) => (
                     <tr key={log.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-4 font-numeric text-slate-600 whitespace-nowrap">
-                        {log.created_at.replace('T', ' ').slice(0, 19)}
+                        {formatIST(log.created_at)}
                       </td>
                       <td className="py-2.5 px-4 font-medium text-slate-900">{log.username}</td>
                       <td className="py-2.5 px-4 font-mono font-semibold text-slate-800">{log.account}</td>
@@ -214,7 +214,7 @@ export function AuditLogView({ accounts, fy }: AuditLogViewProps) {
             <table className="w-full text-left border-collapse min-w-[700px]">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-900 text-white text-xs">
-                  <th className="py-2.5 px-4 font-semibold w-44">Timestamp (UTC)</th>
+                  <th className="py-2.5 px-4 font-semibold w-48">Timestamp (IST)</th>
                   <th className="py-2.5 px-4 font-semibold">Username</th>
                   <th className="py-2.5 px-4 font-semibold w-28">Outcome</th>
                   <th className="py-2.5 px-4 font-semibold w-36">IP Address</th>
@@ -232,7 +232,7 @@ export function AuditLogView({ accounts, fy }: AuditLogViewProps) {
                   loginEvents.map((ev) => (
                     <tr key={ev.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-4 font-numeric text-slate-600 whitespace-nowrap">
-                        {ev.created_at.replace('T', ' ').slice(0, 19)}
+                        {formatIST(ev.created_at)}
                       </td>
                       <td className="py-2.5 px-4 font-medium text-slate-900">{ev.username}</td>
                       <td className="py-2.5 px-4 font-semibold">

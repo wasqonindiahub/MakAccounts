@@ -10,7 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatINR, type FinancialYearConfig } from '../shared/constants.ts';
+import { formatINR, formatIST, type FinancialYearConfig } from '../shared/constants.ts';
 import type {
   AccountConfig,
   AccountHealthCheckResult,
@@ -338,7 +338,7 @@ export function AdminView({
                           : 'One or more months failed integrity checks.'}
                       </span>
                       <span className="font-numeric font-normal opacity-80">
-                        Checked {health.checkedAt.slice(0, 19).replace('T', ' ')} UTC
+                        Checked {formatIST(health.checkedAt)} IST
                       </span>
                     </div>
                     <div className="overflow-x-auto">
@@ -410,7 +410,7 @@ export function AdminView({
           <table className="w-full text-left border-collapse text-xs min-w-[680px]">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                <th className="py-2.5 px-4 font-semibold">Timestamp (UTC)</th>
+                <th className="py-2.5 px-4 font-semibold">Timestamp (IST)</th>
                 <th className="py-2.5 px-4 font-semibold">Scope</th>
                 <th className="py-2.5 px-4 font-semibold">Type</th>
                 <th className="py-2.5 px-4 font-semibold">Status</th>
@@ -429,7 +429,7 @@ export function AdminView({
                 backups.map((b) => (
                   <tr key={b.id}>
                     <td className="py-2.5 px-4 font-numeric text-slate-600 whitespace-nowrap">
-                      {b.created_at.replace('T', ' ').slice(0, 19)}
+                      {formatIST(b.created_at)}
                     </td>
                     <td className="py-2.5 px-4 font-mono font-semibold text-slate-800">{b.account_code}</td>
                     <td className="py-2.5 px-4 text-slate-700">{b.backend_type}</td>

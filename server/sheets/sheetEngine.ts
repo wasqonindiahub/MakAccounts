@@ -11,6 +11,7 @@ import {
   getDayOfMonth,
   getMonthDefByTab,
   getMonthDefForDate,
+  getTodayISOInIST,
   roundMoney,
   type FinancialYearConfig,
   type MonthDefinition,
@@ -804,7 +805,7 @@ export async function readAccountSummary(accountCode: string): Promise<AccountSu
 
   const fy = getActiveFyConfig();
   const allLedgers = await readAllMonthsForAccount(account, fy);
-  const todayISO = new Date().toISOString().slice(0, 10);
+  const todayISO = getTodayISOInIST();
   const months: SummaryMonthRow[] = [];
   let totalReceipts = 0;
   let totalExpenses = 0;

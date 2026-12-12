@@ -7,6 +7,7 @@ import {
   SIGNATURE_LABELS,
   formatDateSheet,
   formatINR,
+  formatIST,
 } from '../src/shared/constants.ts';
 import type { MonthLedgerData } from '../src/shared/types.ts';
 
@@ -270,7 +271,7 @@ export function generateMonthLedgerPdf(ledger: MonthLedgerData): Promise<Buffer>
       .font('Helvetica-Oblique')
       .fontSize(7.5)
       .text(
-        `${ASSOCIATION_FOOTER}   •   Generated ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`,
+        `${ASSOCIATION_FOOTER}   •   Generated ${formatIST(new Date(), { includeSeconds: false })} IST`,
         startX,
         curY,
         { width: pageWidth, align: 'center' }
