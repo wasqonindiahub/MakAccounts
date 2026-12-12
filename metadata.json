@@ -1,0 +1,6 @@
+{
+  "name": "MAKAccounts",
+  "description": "Official accounting ledger system for MAK The Address Apartment Owners Association (R), Sturrock Road, Mangalore — Maintenance and Sinking Fund Accounts (FY Dec-2026 to Dec-2027).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
