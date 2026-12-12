@@ -273,8 +273,9 @@ async function seedDefaultAccounts(db: Client): Promise<void> {
     if (acc.spreadsheet_id) {
       await db.execute({
         sql: `UPDATE accounts
-              SET spreadsheet_id = COALESCE(spreadsheet_id, ?),
-                  spreadsheet_url = COALESCE(spreadsheet_url, ?)
+              SET spreadsheet_id = ?,
+                  spreadsheet_url = ?,
+                  updated_at = datetime('now')
               WHERE code = ?`,
         args: [acc.spreadsheet_id, spreadsheetUrl, acc.code],
       });
@@ -363,11 +364,26 @@ export function parseGoogleServiceAccountCredentials(): {
         parsed = null;
       }
     }
-  } else if (keyPath && fs.existsSync(path.resolve(keyPath))) {
+  }
+
+  // Fallback to explicit key file path if JSON env var was missing or malformed
+  if (!parsed && keyPath && fs.existsSync(path.resolve(keyPath))) {
     try {
       parsed = JSON.parse(fs.readFileSync(path.resolve(keyPath), 'utf8'));
     } catch {
       parsed = null;
+    }
+  }
+
+  // Convenience local fallback: auto-detect ./service-account.json in project root
+  if (!parsed) {
+    const defaultLocalKey = path.resolve(process.cwd(), 'service-account.json');
+    if (fs.existsSync(defaultLocalKey)) {
+      try {
+        parsed = JSON.parse(fs.readFileSync(defaultLocalKey, 'utf8'));
+      } catch {
+        parsed = null;
+      }
     }
   }
 

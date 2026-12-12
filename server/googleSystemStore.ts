@@ -218,7 +218,13 @@ export async function ensureSystemSheetInitialized(): Promise<void> {
         range: `'${SYSTEM_TABS.accounts.title}'!A2:K100`,
       })
     );
-    const existingCodes = new Set((accRes.data.values || []).map((r) => String(r[0] || '').trim()));
+    const existingRows = accRes.data.values || [];
+    const existingByCode = new Map<string, { rowNumber: number; row: unknown[] }>();
+    existingRows.forEach((r, idx) => {
+      const code = String(r[0] || '').trim();
+      if (code) existingByCode.set(code, { rowNumber: idx + 2, row: r });
+    });
+
     const now = new Date().toISOString();
     const defaults = [
       {
@@ -241,10 +247,11 @@ export async function ensureSystemSheetInitialized(): Promise<void> {
 
     const toAppend: (string | number)[][] = [];
     for (const d of defaults) {
-      if (!existingCodes.has(d.code)) {
-        const url = d.spreadsheet_id
-          ? `https://docs.google.com/spreadsheets/d/${d.spreadsheet_id}/edit`
-          : '';
+      const url = d.spreadsheet_id
+        ? `https://docs.google.com/spreadsheets/d/${d.spreadsheet_id}/edit`
+        : '';
+      const existing = existingByCode.get(d.code);
+      if (!existing) {
         toAppend.push([
           d.code,
           d.display_name,
@@ -258,6 +265,16 @@ export async function ensureSystemSheetInitialized(): Promise<void> {
           now,
           now,
         ]);
+      } else if (d.spreadsheet_id && String(existing.row[4] || '').trim() !== d.spreadsheet_id) {
+        // Keep _accounts synced when MA_SPREADSHEET_ID / SF_SPREADSHEET_ID is updated in env
+        await withSheetsRetry(() =>
+          sheets.spreadsheets.values.update({
+            spreadsheetId,
+            range: `'${SYSTEM_TABS.accounts.title}'!E${existing.rowNumber}:F${existing.rowNumber}`,
+            valueInputOption: 'RAW',
+            requestBody: { values: [[d.spreadsheet_id, url]] },
+          })
+        );
       }
     }
     if (toAppend.length > 0) {
