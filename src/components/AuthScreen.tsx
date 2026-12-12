@@ -102,15 +102,13 @@ export function AuthScreen({
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between px-4 py-10">
       <div className="mx-auto w-full max-w-md my-auto">
         <div className="mb-8 text-center">
-          <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-lg bg-slate-900 text-white">
-            {mustChangePasswordUser ? (
-              <KeyRound className="h-5 w-5" />
-            ) : initialized ? (
-              <Lock className="h-5 w-5" />
-            ) : (
-              <ShieldCheck className="h-5 w-5" />
-            )}
-          </div>
+          <div className="mx-auto mb-3 flex h-50 w-40 items-center justify-center">
+  <img
+    src="/mak-logo.png"
+    alt="MAKAccounts Logo"
+    className="h-full w-full object-contain"
+  />
+</div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">MAKAccounts</h1>
           <p className="mt-1.5 text-sm font-medium text-slate-700">{ASSOCIATION_NAME}</p>
           <p className="mt-0.5 text-xs text-slate-500">
