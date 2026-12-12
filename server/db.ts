@@ -2,7 +2,7 @@ import { createClient, type Client, type InValue, type ResultSet } from '@libsql
 import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { FY_MONTHS, getAllDatesInMonth } from '../src/shared/constants.ts';
+import { getActiveFyConfig, getAllDatesInMonth } from '../src/shared/constants.ts';
 import type { AccountConfig } from '../src/shared/types.ts';
 
 export function isRunningOnVercel(): boolean {
@@ -310,7 +310,7 @@ export async function ensureLocalSheetsInitialized(
   const existingSet = new Set(existingSheetsRes.rows.map((r) => String(r.month_tab)));
 
   const stmts: Array<{ sql: string; args: InValue[] }> = [];
-  for (const monthDef of FY_MONTHS) {
+  for (const monthDef of getActiveFyConfig().months) {
     if (!forceReset && existingSet.has(monthDef.tabName)) continue;
 
     stmts.push({

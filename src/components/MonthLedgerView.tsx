@@ -14,17 +14,18 @@ import {
 } from 'lucide-react';
 import {
   ASSOCIATION_FOOTER,
-  FY_MONTHS,
   OPENING_ROW_DESCRIPTION,
   SIGNATURE_LABELS,
   formatDateSheet,
   formatINR,
+  type FinancialYearConfig,
 } from '../shared/constants.ts';
 import type { LedgerRow, MonthLedgerData } from '../shared/types.ts';
 import { Button, Input, Select } from './ui/primitives.tsx';
 
 interface MonthLedgerViewProps {
   ledger: MonthLedgerData | null;
+  fy: FinancialYearConfig;
   loading: boolean;
   onSelectMonth: (monthTab: string) => void;
   onBackToDashboard: () => void;
@@ -37,6 +38,7 @@ interface MonthLedgerViewProps {
 
 export function MonthLedgerView({
   ledger,
+  fy,
   loading,
   onSelectMonth,
   onBackToDashboard,
@@ -149,7 +151,7 @@ export function MonthLedgerView({
                 onChange={(e) => onSelectMonth(e.target.value)}
                 className="h-9 w-36 text-xs font-semibold"
               >
-                {FY_MONTHS.map((m) => (
+                {fy.months.map((m) => (
                   <option key={m.tabName} value={m.tabName}>
                     {m.tabName}
                   </option>

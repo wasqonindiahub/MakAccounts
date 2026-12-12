@@ -95,16 +95,25 @@ function getSystemSpreadsheetId(): string {
   return id;
 }
 
+let cachedSystemSheets: { key: string; client: sheets_v4.Sheets } | null = null;
+
 function getSheetsClient(): sheets_v4.Sheets {
   const credentials = parseGoogleServiceAccountCredentials();
   if (!credentials) {
     throw new Error('Google Service Account credentials are not configured or invalid JSON.');
   }
-  const auth = new google.auth.GoogleAuth({
-    credentials,
+  const cacheKey = `${credentials.client_email}:${credentials.private_key.slice(0, 40)}`;
+  if (cachedSystemSheets && cachedSystemSheets.key === cacheKey) {
+    return cachedSystemSheets.client;
+  }
+  const auth = new google.auth.JWT({
+    email: credentials.client_email,
+    key: credentials.private_key,
     scopes: ['https://www.googleapis.com/auth/spreadsheets'],
   });
-  return google.sheets({ version: 'v4', auth });
+  const client = google.sheets({ version: 'v4', auth });
+  cachedSystemSheets = { key: cacheKey, client };
+  return client;
 }
 
 async function withSheetsRetry<T>(fn: () => Promise<T>, maxAttempts = 4): Promise<T> {

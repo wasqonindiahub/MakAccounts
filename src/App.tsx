@@ -12,7 +12,11 @@ import {
   X,
 } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
-import { ASSOCIATION_NAME, FY_LABEL, FY_MONTHS } from './shared/constants.ts';
+import {
+  ASSOCIATION_NAME,
+  DEFAULT_FY_CONFIG,
+  type FinancialYearConfig,
+} from './shared/constants.ts';
 import type {
   AccountConfig,
   AccountSummaryData,
@@ -40,6 +44,7 @@ export default function App() {
   const [user, setUser] = useState<UserPublic | null>(null);
   const [accounts, setAccounts] = useState<AccountConfig[]>([]);
   const [googleConfigured, setGoogleConfigured] = useState(false);
+  const [fy, setFy] = useState<FinancialYearConfig>(DEFAULT_FY_CONFIG);
 
   const [activeAccountCode, setActiveAccountCode] = useState<string>(() => {
     try {
@@ -49,7 +54,7 @@ export default function App() {
     }
   });
   const [screen, setScreen] = useState<NavScreen>('dashboard');
-  const [selectedMonth, setSelectedMonth] = useState<string>(FY_MONTHS[0].tabName);
+  const [selectedMonth, setSelectedMonth] = useState<string>(DEFAULT_FY_CONFIG.firstMonthTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Data states
@@ -84,6 +89,12 @@ export default function App() {
       setCsrfToken(res.csrfToken);
       setAccounts(res.accounts);
       setGoogleConfigured(res.googleConfigured);
+      if (res.fy) {
+        setFy(res.fy);
+        setSelectedMonth((prev) =>
+          res.fy.months.some((m) => m.tabName === prev) ? prev : res.fy.firstMonthTab
+        );
+      }
       if (res.accounts.length > 0) {
         setActiveAccountCode((prev) =>
           res.accounts.some((a) => a.code === prev) ? prev : res.accounts[0].code
@@ -173,12 +184,19 @@ export default function App() {
         <AuthScreen
           initialized={initialized}
           mustChangePasswordUser={user?.must_change_password ? user : null}
+          fy={fy}
           onAuthenticated={(data) => {
             setInitialized(true);
             setUser(data.user);
             setCsrfToken(data.csrfToken);
             setAccounts(data.accounts);
             setGoogleConfigured(data.googleConfigured);
+            if (data.fy) {
+              setFy(data.fy);
+              setSelectedMonth((prev) =>
+                data.fy.months.some((m) => m.tabName === prev) ? prev : data.fy.firstMonthTab
+              );
+            }
             if (data.accounts.length > 0 && !data.accounts.some((a) => a.code === activeAccountCode)) {
               handleSelectAccount(data.accounts[0].code);
             }
@@ -333,7 +351,7 @@ export default function App() {
         <div>
           <p className="text-xs font-semibold text-slate-900 truncate">{user.username}</p>
           <p className="text-[11px] text-slate-500 capitalize">
-            {user.role} · FY {FY_LABEL}
+            {user.role} · FY {fy.label}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -426,6 +444,7 @@ export default function App() {
           {screen === 'dashboard' && (
             <DashboardView
               summaries={summaries}
+              fy={fy}
               activeAccountCode={activeAccount?.code || 'MA'}
               loading={dashboardLoading}
               onSelectAccount={handleSelectAccount}
@@ -441,6 +460,7 @@ export default function App() {
           {screen === 'ledger' && (
             <MonthLedgerView
               ledger={ledger}
+              fy={fy}
               loading={ledgerLoading}
               onSelectMonth={(tab) => setSelectedMonth(tab)}
               onBackToDashboard={() => setScreen('dashboard')}
@@ -459,7 +479,7 @@ export default function App() {
           )}
 
           {screen === 'audit' && user.role === 'admin' && (
-            <AuditLogView accounts={accounts} />
+            <AuditLogView accounts={accounts} fy={fy} />
           )}
 
           {screen === 'users' && user.role === 'admin' && (
@@ -469,6 +489,7 @@ export default function App() {
           {screen === 'admin' && user.role === 'admin' && (
             <AdminView
               accounts={accounts}
+              fy={fy}
               googleConfigured={googleConfigured}
               onRefreshAccounts={async () => {
                 await refreshSession();
@@ -485,6 +506,7 @@ export default function App() {
           open={entryModalOpen}
           mode={entryModalMode}
           account={activeAccount}
+          fy={fy}
           initialDate={entryPrefillDate}
           editContext={editContext}
           onClose={() => setEntryModalOpen(false)}

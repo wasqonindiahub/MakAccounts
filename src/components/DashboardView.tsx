@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { ArrowRight, CheckCircle2, AlertTriangle, ExternalLink, Plus } from 'lucide-react';
-import { FY_LABEL, formatINR } from '../shared/constants.ts';
+import { formatINR, type FinancialYearConfig } from '../shared/constants.ts';
 import type { AccountConfig, AccountSummaryData } from '../shared/types.ts';
 import { Button } from './ui/primitives.tsx';
 
 interface DashboardViewProps {
   summaries: AccountSummaryData[];
+  fy: FinancialYearConfig;
   activeAccountCode: string;
   loading: boolean;
   onSelectAccount: (code: string) => void;
@@ -15,6 +16,7 @@ interface DashboardViewProps {
 
 export function DashboardView({
   summaries,
+  fy,
   activeAccountCode,
   loading,
   onSelectAccount,
@@ -64,7 +66,7 @@ export function DashboardView({
           <div>
             <h2 className="text-lg font-semibold text-slate-900">Association Accounts Overview</h2>
             <p className="text-xs text-slate-500">
-              Independent ledgers for FY {FY_LABEL} · Select an account to inspect its monthly summary
+              Independent ledgers for FY {fy.label} · Select an account to inspect its monthly summary
             </p>
           </div>
         </div>
@@ -114,7 +116,7 @@ export function DashboardView({
                       variant={isSelected ? 'default' : 'secondary'}
                       onClick={() => {
                         onSelectAccount(sum.account.code);
-                        onOpenLedger(sum.account.code, 'Dec-2026');
+                        onOpenLedger(sum.account.code, fy.firstMonthTab);
                       }}
                     >
                       Open Ledger
@@ -128,7 +130,7 @@ export function DashboardView({
                   className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 cursor-pointer"
                 >
                   <div className="px-4 py-3.5">
-                    <p className="text-[11px] font-medium text-slate-500">Opening (Dec-26)</p>
+                    <p className="text-[11px] font-medium text-slate-500">Opening ({fy.firstMonthCompact})</p>
                     <p className="mt-1 font-numeric text-sm font-semibold text-slate-900">
                       {formatINR(sum.openingBalanceDec2026)}
                     </p>
@@ -168,10 +170,10 @@ export function DashboardView({
                   {activeSummary.account.sheet_title}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>Annual Summary / Dashboard • {FY_LABEL}</span>
+                <span>Annual Summary / Dashboard • {fy.label}</span>
               </div>
               <h2 className="mt-0.5 text-base font-semibold text-slate-900">
-                {activeSummary.account.display_name} — 13-Month Statement
+                {activeSummary.account.display_name} — {fy.monthCount}-Month Statement
               </h2>
             </div>
 
@@ -197,7 +199,7 @@ export function DashboardView({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  All 13 Months
+                  All {fy.monthCount} Months
                 </button>
               </div>
 
@@ -218,7 +220,7 @@ export function DashboardView({
           {/* 4 Summary Tiles */}
           <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-200 border-b border-slate-200 bg-slate-50/50">
             <div className="px-6 py-4">
-              <p className="text-xs font-medium text-slate-500">Opening Balance (Dec 2026)</p>
+              <p className="text-xs font-medium text-slate-500">Opening Balance ({fy.firstMonthShort})</p>
               <p className="mt-1 font-numeric text-lg font-bold text-slate-900">
                 {formatINR(activeSummary.openingBalanceDec2026)}
               </p>
@@ -359,7 +361,7 @@ export function DashboardView({
           </div>
 
           <div className="border-t border-slate-200 bg-slate-50 px-6 py-3 text-xs text-slate-500">
-            All balances carry forward sequentially from Dec-2026 to Dec-2027. Click any month row to inspect its daily ledger or record receipts and expenses.
+            All balances carry forward sequentially from {fy.firstMonthTab} to {fy.months[fy.months.length - 1]?.tabName}. Click any month row to inspect its daily ledger or record receipts and expenses.
           </div>
         </section>
       )}

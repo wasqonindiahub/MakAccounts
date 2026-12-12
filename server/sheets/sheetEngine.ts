@@ -3,15 +3,16 @@ import fs from 'fs';
 import path from 'path';
 import { google, type sheets_v4, type drive_v3 } from 'googleapis';
 import {
-  FY_MONTHS,
   LEDGER_HEADERS,
   OPENING_ROW_DESCRIPTION,
   PAYMENT_MODES,
   formatDateSheet,
+  getActiveFyConfig,
   getDayOfMonth,
   getMonthDefByTab,
   getMonthDefForDate,
   roundMoney,
+  type FinancialYearConfig,
   type MonthDefinition,
   type PaymentMode,
 } from '../../src/shared/constants.ts';
@@ -155,6 +156,13 @@ export async function withRetry<T>(operation: () => Promise<T>, maxAttempts = 4)
 // ---------------------------------------------------------------------------
 // Google Auth Client (server-side service account only)
 // ---------------------------------------------------------------------------
+let cachedGoogleClients: {
+  key: string;
+  sheets: sheets_v4.Sheets;
+  drive: drive_v3.Drive;
+  serviceAccountEmail: string;
+} | null = null;
+
 export function getGoogleClients(): {
   sheets: sheets_v4.Sheets;
   drive: drive_v3.Drive;
@@ -166,17 +174,36 @@ export function getGoogleClients(): {
     throw new Error('Google Service Account credentials are not configured on the server.');
   }
 
-  const auth = new google.auth.GoogleAuth({
-    credentials,
+  const cacheKey = `${credentials.client_email}:${credentials.private_key.slice(0, 40)}`;
+  if (cachedGoogleClients && cachedGoogleClients.key === cacheKey) {
+    return {
+      sheets: cachedGoogleClients.sheets,
+      drive: cachedGoogleClients.drive,
+      serviceAccountEmail: cachedGoogleClients.serviceAccountEmail,
+    };
+  }
+
+  const auth = new google.auth.JWT({
+    email: credentials.client_email,
+    key: credentials.private_key,
     scopes: [
       'https://www.googleapis.com/auth/spreadsheets',
       'https://www.googleapis.com/auth/drive',
     ],
   });
 
+  const sheets = google.sheets({ version: 'v4', auth });
+  const drive = google.drive({ version: 'v3', auth });
+  cachedGoogleClients = {
+    key: cacheKey,
+    sheets,
+    drive,
+    serviceAccountEmail: credentials.client_email,
+  };
+
   return {
-    sheets: google.sheets({ version: 'v4', auth }),
-    drive: google.drive({ version: 'v3', auth }),
+    sheets,
+    drive,
     serviceAccountEmail: credentials.client_email,
   };
 }
@@ -267,18 +294,18 @@ export async function checkDuplicateVoucher(
   if (!account) throw new Error(`Unknown account: ${accountCode}`);
 
   if (account.backend_mode === 'google_sheets') {
-    for (const def of FY_MONTHS) {
-      const month = await readMonthLedger(accountCode, def.tabName);
+    const allMonths = await readAllMonthsForAccount(account);
+    for (const month of allMonths) {
       for (const row of month.rows) {
         if (
           row.hasEntry &&
           row.voucherNo.trim().toLowerCase() === cleaned.toLowerCase() &&
-          !(exclude && exclude.monthTab === def.tabName && exclude.sheetRow === row.sheetRow)
+          !(exclude && exclude.monthTab === month.monthTab && exclude.sheetRow === row.sheetRow)
         ) {
           return {
             isDuplicate: true,
             existingLocation: {
-              monthTab: def.tabName,
+              monthTab: month.monthTab,
               sheetRow: row.sheetRow,
               date: row.dayKey,
               particulars: row.particulars,
@@ -325,10 +352,11 @@ export function validateEntryPayload(payload: EntryPayload): {
   receipt: number | null;
   expense: number | null;
 } {
-  const monthDef = getMonthDefForDate(payload.date);
+  const fy = getActiveFyConfig();
+  const monthDef = getMonthDefForDate(payload.date, fy);
   if (!monthDef) {
     throw new Error(
-      'Date must be a valid calendar date within FY Dec-2026 to Dec-2027 (2026-12-01 to 2027-12-31).'
+      `Date must be a valid calendar date within FY ${fy.label} (${fy.startDate} to ${fy.endDate}).`
     );
   }
   if (!payload.particulars || !payload.particulars.trim()) {
@@ -381,7 +409,7 @@ async function getLocalMonthOpeningBalance(
   targetIndex: number
 ): Promise<number> {
   if (targetIndex === 0) return roundMoney(account.opening_balance);
-  const priorTabs = FY_MONTHS.slice(0, targetIndex).map((m) => m.tabName);
+  const priorTabs = getActiveFyConfig().months.slice(0, targetIndex).map((m) => m.tabName);
   const placeholders = priorTabs.map(() => '?').join(',');
   const agg = await dbQueryOne<{ total_r: number; total_e: number }>(
     `SELECT COALESCE(SUM(receipt), 0) as total_r, COALESCE(SUM(expense), 0) as total_e
@@ -551,32 +579,24 @@ async function readMonthFromLocalLedger(
   };
 }
 
-async function readMonthFromGoogleSheets(
+function isGoogleQuotaError(err: unknown): boolean {
+  const status =
+    (err as { code?: number; response?: { status?: number } })?.response?.status ??
+    (err as { code?: number })?.code;
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return status === 429 || /quota exceeded|rate limit/i.test(msg);
+}
+
+function parseGoogleMonthSheetValues(
   account: AccountConfig,
-  def: MonthDefinition
-): Promise<MonthLedgerData> {
-  const { sheets } = getGoogleClients();
-  const spreadsheetId = account.spreadsheet_id!;
-
-  let values: unknown[][] = [];
-  let structureValid = true;
-  let structureError: string | undefined;
-
-  try {
-    const res = await withRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId,
-        range: `'${def.tabName}'!A1:H250`,
-        valueRenderOption: 'UNFORMATTED_VALUE',
-        dateTimeRenderOption: 'SERIAL_NUMBER',
-      })
-    );
-    values = res.data.values || [];
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to read Google Sheet tab';
-    structureValid = false;
-    structureError = `Tab "${def.tabName}" has not been provisioned yet (${msg}). Go to Admin → Provision 14 Tabs.`;
-  }
+  def: MonthDefinition,
+  values: unknown[][],
+  fetchError?: string
+): MonthLedgerData {
+  const fy = getActiveFyConfig();
+  const totalTabs = fy.monthCount + 1;
+  let structureValid = !fetchError;
+  let structureError: string | undefined = fetchError;
 
   if (structureValid) {
     const titleE1 = String(values[0]?.[4] ?? '').trim();
@@ -585,7 +605,7 @@ async function readMonthFromGoogleSheets(
 
     if (titleE1 !== account.sheet_title) {
       structureValid = false;
-      structureError = `Expected title "${account.sheet_title}" in E1, found "${titleE1}". Click Admin → Provision 14 Tabs if this is a brand-new sheet.`;
+      structureError = `Expected title "${account.sheet_title}" in E1, found "${titleE1}". Click Admin → Provision ${totalTabs} Tabs if this is a brand-new sheet.`;
     } else if (row5Headers[0] !== 'Date' || row5Headers[7] !== 'DayKey') {
       structureValid = false;
       structureError = 'Row 5 headers have been altered outside MAKAccounts.';
@@ -700,6 +720,81 @@ async function readMonthFromGoogleSheets(
   };
 }
 
+async function readMonthFromGoogleSheets(
+  account: AccountConfig,
+  def: MonthDefinition
+): Promise<MonthLedgerData> {
+  const { sheets } = getGoogleClients();
+  const spreadsheetId = account.spreadsheet_id!;
+  const fy = getActiveFyConfig();
+
+  try {
+    const res = await withRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId,
+        range: `'${def.tabName}'!A1:H250`,
+        valueRenderOption: 'UNFORMATTED_VALUE',
+        dateTimeRenderOption: 'SERIAL_NUMBER',
+      })
+    );
+    return parseGoogleMonthSheetValues(account, def, res.data.values || []);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to read Google Sheet tab';
+    const errorText = isGoogleQuotaError(err)
+      ? 'Google Sheets API read rate limit reached (60 reads/min). Please wait 30 seconds and retry.'
+      : `Tab "${def.tabName}" has not been provisioned yet (${msg}). Go to Admin → Provision ${fy.monthCount + 1} Tabs.`;
+    return parseGoogleMonthSheetValues(account, def, [], errorText);
+  }
+}
+
+/**
+ * Reads all Financial Year months for an account in ONE single Google Sheets `values.batchGet`
+ * request (~95% fewer API calls than reading each month individually).
+ */
+async function readAllMonthsForAccount(
+  account: AccountConfig,
+  fy: FinancialYearConfig = getActiveFyConfig()
+): Promise<MonthLedgerData[]> {
+  if (account.backend_mode !== 'google_sheets' || !account.spreadsheet_id) {
+    const results: MonthLedgerData[] = [];
+    for (const def of fy.months) {
+      results.push(await readMonthFromLocalLedger(account, def));
+    }
+    return results;
+  }
+
+  const { sheets } = getGoogleClients();
+  const spreadsheetId = account.spreadsheet_id;
+  const ranges = fy.months.map((m) => `'${m.tabName}'!A1:H250`);
+
+  try {
+    const res = await withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId,
+        ranges,
+        valueRenderOption: 'UNFORMATTED_VALUE',
+        dateTimeRenderOption: 'SERIAL_NUMBER',
+      })
+    );
+    const valueRanges = res.data.valueRanges || [];
+    return fy.months.map((def, idx) =>
+      parseGoogleMonthSheetValues(account, def, valueRanges[idx]?.values || [])
+    );
+  } catch (err) {
+    if (isGoogleQuotaError(err)) {
+      throw new Error(
+        'Google Sheets API read rate limit reached (60 reads/min). Please wait 30 seconds and try again.'
+      );
+    }
+    // If one or more tabs are missing (unprovisioned sheet), fall back per-tab to pinpoint which tabs exist
+    const results: MonthLedgerData[] = [];
+    for (const def of fy.months) {
+      results.push(await readMonthFromGoogleSheets(account, def));
+    }
+    return results;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // SUMMARY
 // ---------------------------------------------------------------------------
@@ -707,6 +802,8 @@ export async function readAccountSummary(accountCode: string): Promise<AccountSu
   const account = await store.getAccount(accountCode);
   if (!account) throw new Error(`Account not found: ${accountCode}`);
 
+  const fy = getActiveFyConfig();
+  const allLedgers = await readAllMonthsForAccount(account, fy);
   const todayISO = new Date().toISOString().slice(0, 10);
   const months: SummaryMonthRow[] = [];
   let totalReceipts = 0;
@@ -714,8 +811,8 @@ export async function readAccountSummary(accountCode: string): Promise<AccountSu
   let totalEntries = 0;
   let openingBalanceDec2026 = roundMoney(account.opening_balance);
 
-  for (const def of FY_MONTHS) {
-    const ledger = await readMonthLedger(accountCode, def.tabName);
+  fy.months.forEach((def, idx) => {
+    const ledger = allLedgers[idx];
     if (def.index === 0) {
       openingBalanceDec2026 = ledger.openingBalance;
     }
@@ -742,7 +839,7 @@ export async function readAccountSummary(accountCode: string): Promise<AccountSu
       visible,
       dateCheckOk: ledger.dateCheck.ok && ledger.structureValid,
     });
-  }
+  });
 
   const netSurplus = roundMoney(totalReceipts - totalExpenses);
   const currentBalance = roundMoney(openingBalanceDec2026 + totalReceipts - totalExpenses);
@@ -1655,12 +1752,15 @@ export async function setOpeningBalance(
 
     const beforeVal = account.opening_balance;
 
+    const fy = getActiveFyConfig();
+    const firstTab = fy.firstMonthTab;
+
     if (account.backend_mode === 'google_sheets' && account.spreadsheet_id) {
       const { sheets } = getGoogleClients();
       await withRetry(() =>
         sheets.spreadsheets.values.update({
           spreadsheetId: account.spreadsheet_id!,
-          range: `'Dec-2026'!B4`,
+          range: `'${firstTab}'!B4`,
           valueInputOption: 'USER_ENTERED',
           requestBody: { values: [[rounded]] },
         })
@@ -1674,7 +1774,7 @@ export async function setOpeningBalance(
 
     await writeAuditLog({
       account: accountCode,
-      monthTab: 'Dec-2026',
+      monthTab: firstTab,
       sheetRow: 4,
       action: 'opening_balance',
       before: { opening_balance: beforeVal, locked: account.opening_balance_locked },
@@ -1683,7 +1783,7 @@ export async function setOpeningBalance(
       username: actor.username,
       reason: forceUnlock
         ? 'Admin corrected opening balance'
-        : 'Initial Dec-2026 opening balance configured',
+        : `Initial ${firstTab} opening balance configured`,
     });
 
     return updated;
@@ -1838,6 +1938,9 @@ export async function provisionAccountSheet(
         spreadsheet_url: spreadsheetUrl,
       });
 
+      const fy = getActiveFyConfig();
+      const totalTabs = fy.monthCount + 1;
+
       await writeAuditLog({
         account: accountCode,
         monthTab: 'Summary',
@@ -1847,13 +1950,13 @@ export async function provisionAccountSheet(
         after: {
           spreadsheet_id: spreadsheetId,
           spreadsheet_url: spreadsheetUrl,
-          tabs: 14,
+          tabs: totalTabs,
           summarySheetId: SUMMARY_SHEET_ID,
-          lastMonthSheetId: getMonthSheetId(12),
+          lastMonthSheetId: getMonthSheetId(fy.monthCount - 1),
         },
         userId: actor.id,
         username: actor.username,
-        reason: 'Provisioned native 14-tab Google Spreadsheet',
+        reason: `Provisioned native ${totalTabs}-tab Google Spreadsheet (${fy.label})`,
       });
 
       return {
@@ -1861,11 +1964,13 @@ export async function provisionAccountSheet(
         mode: 'google_sheets',
         spreadsheetId,
         spreadsheetUrl,
-        tabsCreated: 14,
+        tabsCreated: totalTabs,
       };
     }
 
     // Local SQLite ledger mode
+    const fy = getActiveFyConfig();
+    const totalTabs = fy.monthCount + 1;
     const db = await getDb();
     await ensureLocalSheetsInitialized(db, account.code, account.sheet_title, Boolean(options?.resetLocalData));
     await dbExecute(
@@ -1881,12 +1986,12 @@ export async function provisionAccountSheet(
       sheetRow: 0,
       action: 'reprovision',
       before: null,
-      after: { mode: 'local_ledger', resetLocalData: Boolean(options?.resetLocalData), tabs: 14 },
+      after: { mode: 'local_ledger', resetLocalData: Boolean(options?.resetLocalData), tabs: totalTabs },
       userId: actor.id,
       username: actor.username,
       reason: options?.resetLocalData
-        ? 'Reprovisioned local 14-tab ledger template (fresh reset)'
-        : 'Verified & repaired 14-tab local ledger structure',
+        ? `Reprovisioned local ${totalTabs}-tab ledger template (fresh reset)`
+        : `Verified & repaired ${totalTabs}-tab local ledger structure`,
     });
 
     return {
@@ -1894,13 +1999,13 @@ export async function provisionAccountSheet(
       mode: 'local_ledger',
       spreadsheetId: account.spreadsheet_id,
       spreadsheetUrl: account.spreadsheet_url,
-      tabsCreated: 14,
+      tabsCreated: totalTabs,
     };
   });
 }
 
 // ---------------------------------------------------------------------------
-// HEALTH CHECK
+// HEALTH CHECK (Batched: 1 single Google Sheets API call for all months)
 // ---------------------------------------------------------------------------
 export async function runAccountHealthCheck(
   accountCode: string
@@ -1908,12 +2013,20 @@ export async function runAccountHealthCheck(
   const account = await store.getAccount(accountCode);
   if (!account) throw new Error(`Account not found: ${accountCode}`);
 
+  const fy = getActiveFyConfig();
+  const allLedgers = await readAllMonthsForAccount(account, fy);
   const months: MonthHealthResult[] = [];
   let expectedOpening = roundMoney(account.opening_balance);
   let overallOk = true;
 
-  for (const def of FY_MONTHS) {
-    const ledger = await readMonthLedger(accountCode, def.tabName);
+  fy.months.forEach((def, idx) => {
+    const ledger = allLedgers[idx];
+    if (idx === 0 && account.backend_mode === 'google_sheets') {
+      // On live Google Sheets, anchor carry-forward verification to first month's B4 if account opening_balance wasn't set locally
+      if (account.opening_balance === 0 && ledger.openingBalance !== 0) {
+        expectedOpening = ledger.openingBalance;
+      }
+    }
     const carryForwardOk = Math.abs(ledger.openingBalance - expectedOpening) < 0.01;
     const expectedClosing = roundMoney(
       ledger.openingBalance + ledger.totalReceipts - ledger.totalExpenses
@@ -1942,7 +2055,7 @@ export async function runAccountHealthCheck(
     });
 
     expectedOpening = ledger.closingBalance;
-  }
+  });
 
   return {
     accountCode: account.code,

@@ -40,7 +40,7 @@ import {
   writeAuditLog,
 } from './sheets/sheetEngine.ts';
 import { store } from './store.ts';
-import { FY_MONTH_MAP, PAYMENT_MODES } from '../src/shared/constants.ts';
+import { PAYMENT_MODES, getActiveFyConfig, getMonthDefByTab } from '../src/shared/constants.ts';
 
 const setupSchema = z.object({
   username: z
@@ -206,6 +206,7 @@ export async function createExpressApp(): Promise<Express> {
         csrfToken: req.csrfToken || null,
         accounts: visibleAccounts,
         googleConfigured: isGoogleServiceAccountConfigured(),
+        fy: getActiveFyConfig(),
       });
     } catch (err) {
       next(err);
@@ -265,6 +266,7 @@ export async function createExpressApp(): Promise<Express> {
         csrfToken,
         accounts: allAccounts,
         googleConfigured: isGoogleServiceAccountConfigured(),
+        fy: getActiveFyConfig(),
       });
     } catch (err) {
       next(err);
@@ -382,6 +384,7 @@ export async function createExpressApp(): Promise<Express> {
         csrfToken,
         accounts: visibleAccounts,
         googleConfigured: isGoogleServiceAccountConfigured(),
+        fy: getActiveFyConfig(),
       });
     } catch (err) {
       next(err);
@@ -523,7 +526,7 @@ export async function createExpressApp(): Promise<Express> {
         const code = getParamStr(req.params.code).toUpperCase();
         const monthTab = getParamStr(req.params.monthTab);
         if (!(await checkAccountGuard(req, res, code))) return;
-        if (!FY_MONTH_MAP[monthTab]) {
+        if (!getMonthDefByTab(monthTab)) {
           res.status(400).json({ error: `Invalid month tab: ${monthTab}` });
           return;
         }
@@ -601,7 +604,7 @@ export async function createExpressApp(): Promise<Express> {
         const monthTab = getParamStr(req.params.monthTab);
         const sheetRow = Number(getParamStr(req.params.sheetRow));
         if (!(await checkAccountGuard(req, res, code))) return;
-        if (!FY_MONTH_MAP[monthTab] || !Number.isInteger(sheetRow) || sheetRow < 7) {
+        if (!getMonthDefByTab(monthTab) || !Number.isInteger(sheetRow) || sheetRow < 7) {
           res.status(400).json({ error: 'Invalid month tab or sheet row number.' });
           return;
         }
@@ -642,7 +645,7 @@ export async function createExpressApp(): Promise<Express> {
         const monthTab = getParamStr(req.params.monthTab);
         const sheetRow = Number(getParamStr(req.params.sheetRow));
         if (!(await checkAccountGuard(req, res, code))) return;
-        if (!FY_MONTH_MAP[monthTab] || !Number.isInteger(sheetRow) || sheetRow < 7) {
+        if (!getMonthDefByTab(monthTab) || !Number.isInteger(sheetRow) || sheetRow < 7) {
           res.status(400).json({ error: 'Invalid month tab or sheet row number.' });
           return;
         }
@@ -673,7 +676,7 @@ export async function createExpressApp(): Promise<Express> {
         const code = getParamStr(req.params.code).toUpperCase();
         const monthTab = getParamStr(req.params.monthTab);
         if (!(await checkAccountGuard(req, res, code))) return;
-        if (!FY_MONTH_MAP[monthTab]) {
+        if (!getMonthDefByTab(monthTab)) {
           res.status(400).json({ error: `Invalid month tab: ${monthTab}` });
           return;
         }

@@ -2,12 +2,12 @@ import type { sheets_v4 } from 'googleapis';
 import {
   ASSOCIATION_FOOTER,
   ASSOCIATION_NAME,
-  FY_LABEL,
-  FY_MONTHS,
   LEDGER_HEADERS,
   OPENING_ROW_DESCRIPTION,
   PAYMENT_MODES,
   SIGNATURE_LABELS,
+  getActiveFyConfig,
+  type FinancialYearConfig,
   type MonthDefinition,
 } from '../../src/shared/constants.ts';
 import type { AccountConfig } from '../../src/shared/types.ts';
@@ -89,7 +89,10 @@ export function buildRowBalanceFormula(sheetRow: number): string {
   return `=IF(AND(E${sheetRow}="",F${sheetRow}=""),"",$B$4+SUM($E$7:E${sheetRow})-SUM($F$7:F${sheetRow}))`;
 }
 
-export function buildSpreadsheetCreateRequest(account: AccountConfig): sheets_v4.Schema$Spreadsheet {
+export function buildSpreadsheetCreateRequest(
+  account: AccountConfig,
+  fy: FinancialYearConfig = getActiveFyConfig()
+): sheets_v4.Schema$Spreadsheet {
   const tabColor = hexToRgb(account.accent_color || '#0F766E');
 
   const sheets: sheets_v4.Schema$Sheet[] = [
@@ -100,13 +103,13 @@ export function buildSpreadsheetCreateRequest(account: AccountConfig): sheets_v4
         index: 0,
         tabColorStyle: { rgbColor: tabColor },
         gridProperties: {
-          rowCount: 35,
+          rowCount: Math.max(35, fy.monthCount + 20),
           columnCount: 8,
           frozenRowCount: 6,
         },
       },
     },
-    ...FY_MONTHS.map((m) => ({
+    ...fy.months.map((m) => ({
       properties: {
         sheetId: getMonthSheetId(m.index),
         title: m.tabName,
@@ -122,7 +125,7 @@ export function buildSpreadsheetCreateRequest(account: AccountConfig): sheets_v4
 
   return {
     properties: {
-      title: `MAKAccounts — ${account.display_name} (${FY_LABEL})`,
+      title: `MAKAccounts — ${account.display_name} (${fy.label})`,
       locale: 'en_IN',
       timeZone: 'Asia/Kolkata',
     },
@@ -131,13 +134,14 @@ export function buildSpreadsheetCreateRequest(account: AccountConfig): sheets_v4
 }
 
 /**
- * Builds all Google Sheets API v4 batchUpdate requests to construct the exact 14-tab native workbook
- * (Summary + 13 Month tabs) with ordinary A1 formulas, formatting, dropdowns, conditional shading,
- * hidden DayKey column, internal navigation links, and range protections.
+ * Builds all Google Sheets API v4 batchUpdate requests to construct the native workbook
+ * (Summary + all configured FY Month tabs) with ordinary A1 formulas, formatting, dropdowns,
+ * conditional shading, hidden DayKey column, internal navigation links, and range protections.
  */
 export function buildProvisionBatchRequests(
   account: AccountConfig,
-  editorEmails: string[]
+  editorEmails: string[],
+  fy: FinancialYearConfig = getActiveFyConfig()
 ): sheets_v4.Schema$Request[] {
   const requests: sheets_v4.Schema$Request[] = [];
   const accentRgb = hexToRgb(account.accent_color || '#0F766E');
@@ -151,10 +155,10 @@ export function buildProvisionBatchRequests(
   const totalRowRgb = { red: 0.93, green: 0.95, blue: 0.97 };
 
   // 1. Build Summary Tab
-  requests.push(...buildSummaryTabRequests(account, accentRgb, lightTintRgb, slateHeaderRgb, totalRowRgb, editorEmails));
+  requests.push(...buildSummaryTabRequests(account, fy, accentRgb, lightTintRgb, slateHeaderRgb, totalRowRgb, editorEmails));
 
-  // 2. Build all 13 Month Tabs
-  for (const def of FY_MONTHS) {
+  // 2. Build all Month Tabs for the active Financial Year
+  for (const def of fy.months) {
     requests.push(
       ...buildMonthTabRequests(
         account,
@@ -175,6 +179,7 @@ export function buildProvisionBatchRequests(
 
 function buildSummaryTabRequests(
   account: AccountConfig,
+  fy: FinancialYearConfig,
   accentRgb: { red: number; green: number; blue: number },
   lightTintRgb: { red: number; green: number; blue: number },
   slateHeaderRgb: { red: number; green: number; blue: number },
@@ -183,6 +188,15 @@ function buildSummaryTabRequests(
 ): sheets_v4.Schema$Request[] {
   const sheetId = SUMMARY_SHEET_ID;
   const reqs: sheets_v4.Schema$Request[] = [];
+  const M = fy.monthCount; // e.g., 13 for Dec-2026..Dec-2027, 12 for Jan-2028..Dec-2028
+  const lastMonthRow1 = 6 + M; // 1-based: 19 for 13 months, 18 for 12 months
+  const totalRow1 = 7 + M; // 1-based: 20 for 13 months, 19 for 12 months
+  const totalRow0 = totalRow1 - 1;
+  const notesHeaderRow0 = totalRow0 + 2; // 21 for 13 months
+  const notesBodyStart0 = notesHeaderRow0 + 1;
+  const notesBodyEnd0 = notesBodyStart0 + 3;
+  const footerRow0 = notesBodyEnd0 + 1;
+  const firstTabRef = `'${fy.firstMonthTab}'!B4`;
 
   // Merges
   const merges: Array<[number, number, number, number]> = [
@@ -196,10 +210,10 @@ function buildSummaryTabRequests(
     [3, 4, 4, 5], // E4
     [2, 3, 5, 7], // F3:G3 Current Balance header
     [3, 4, 5, 7], // F4:G4 Current Balance value
-    [19, 20, 0, 2], // A20:B20 TOTAL FOR THE PERIOD
-    [21, 22, 0, 7], // A22:G22 Usage Notes header
-    [22, 25, 0, 7], // A23:G25 Usage Notes body
-    [26, 27, 0, 7], // A27:G27 Footer
+    [totalRow0, totalRow0 + 1, 0, 2], // TOTAL FOR THE PERIOD
+    [notesHeaderRow0, notesHeaderRow0 + 1, 0, 7], // Usage Notes header
+    [notesBodyStart0, notesBodyEnd0, 0, 7], // Usage Notes body
+    [footerRow0, footerRow0 + 1, 0, 7], // Footer
   ];
 
   for (const [r1, r2, c1, c2] of merges) {
@@ -219,7 +233,7 @@ function buildSummaryTabRequests(
       rows: [
         {
           values: [
-            cellText(`${account.sheet_title} — Annual Summary / Dashboard • ${FY_LABEL}`, {
+            cellText(`${account.sheet_title} — Annual Summary / Dashboard • ${fy.label}`, {
               backgroundColor: accentRgb,
               textFormat: { foregroundColor: { red: 1, green: 1, blue: 1 }, bold: true, fontSize: 13 },
               horizontalAlignment: 'LEFT',
@@ -240,7 +254,7 @@ function buildSummaryTabRequests(
         // Row 3: 4 Tile Headers
         {
           values: [
-            cellText('OPENING BALANCE (DEC 2026) (₹)', {
+            cellText(`OPENING BALANCE (${fy.firstMonthShort.toUpperCase()}) (₹)`, {
               backgroundColor: slateHeaderRgb,
               textFormat: { foregroundColor: { red: 1, green: 1, blue: 1 }, bold: true, fontSize: 9 },
               horizontalAlignment: 'CENTER',
@@ -272,27 +286,27 @@ function buildSummaryTabRequests(
         // Row 4: 4 Tile Values
         {
           values: [
-            cellFormula("='Dec-2026'!B4", {
+            cellFormula(`=${firstTabRef}`, {
               numberFormat: CURRENCY_NUMBER_FORMAT,
               textFormat: { bold: true, fontSize: 12 },
               horizontalAlignment: 'RIGHT',
               borders: ALL_THIN_BORDERS,
             }),
             {},
-            cellFormula('=SUM(D7:D19)', {
+            cellFormula(`=SUM(D7:D${lastMonthRow1})`, {
               numberFormat: CURRENCY_NUMBER_FORMAT,
               textFormat: { bold: true, fontSize: 12, foregroundColor: { red: 0.08, green: 0.5, blue: 0.24 } },
               horizontalAlignment: 'RIGHT',
               borders: ALL_THIN_BORDERS,
             }),
             {},
-            cellFormula('=SUM(E7:E19)', {
+            cellFormula(`=SUM(E7:E${lastMonthRow1})`, {
               numberFormat: CURRENCY_NUMBER_FORMAT,
               textFormat: { bold: true, fontSize: 12, foregroundColor: { red: 0.72, green: 0.11, blue: 0.11 } },
               horizontalAlignment: 'RIGHT',
               borders: ALL_THIN_BORDERS,
             }),
-            cellFormula("='Dec-2026'!B4+SUM(D7:D19)-SUM(E7:E19)", {
+            cellFormula(`=${firstTabRef}+SUM(D7:D${lastMonthRow1})-SUM(E7:E${lastMonthRow1})`, {
               backgroundColor: lightTintRgb,
               numberFormat: CURRENCY_NUMBER_FORMAT,
               textFormat: { bold: true, fontSize: 12 },
@@ -320,8 +334,8 @@ function buildSummaryTabRequests(
     },
   });
 
-  // Rows 7..19: 13 Months table (plain cell references so Sheets auto-adjusts on inserts)
-  const monthRows: sheets_v4.Schema$RowData[] = FY_MONTHS.map((m) => {
+  // Rows 7..(6+M): Months table (plain cell references so Sheets auto-adjusts on inserts)
+  const monthRows: sheets_v4.Schema$RowData[] = fy.months.map((m) => {
     const tab = `'${m.tabName}'`;
     const gid = getMonthSheetId(m.index);
     const visCond = `OR(TODAY()>=DATE(${m.year},${m.month},1),${tab}!E4>0,${tab}!F4>0)`;
@@ -363,7 +377,7 @@ function buildSummaryTabRequests(
     };
   });
 
-  // Row 20: TOTAL FOR THE PERIOD
+  // TOTAL FOR THE PERIOD
   const totalRow: sheets_v4.Schema$RowData = {
     values: [
       cellText('TOTAL FOR THE PERIOD', {
@@ -373,35 +387,35 @@ function buildSummaryTabRequests(
         borders: { top: DARK_BORDER, bottom: DARK_BORDER, left: THIN_BORDER, right: THIN_BORDER },
       }),
       {},
-      cellFormula("='Dec-2026'!B4", {
+      cellFormula(`=${firstTabRef}`, {
         backgroundColor: totalRowRgb,
         numberFormat: CURRENCY_NUMBER_FORMAT,
         textFormat: { bold: true },
         horizontalAlignment: 'RIGHT',
         borders: { top: DARK_BORDER, bottom: DARK_BORDER, left: THIN_BORDER, right: THIN_BORDER },
       }),
-      cellFormula('=SUM(D7:D19)', {
+      cellFormula(`=SUM(D7:D${lastMonthRow1})`, {
         backgroundColor: totalRowRgb,
         numberFormat: CURRENCY_NUMBER_FORMAT,
         textFormat: { bold: true },
         horizontalAlignment: 'RIGHT',
         borders: { top: DARK_BORDER, bottom: DARK_BORDER, left: THIN_BORDER, right: THIN_BORDER },
       }),
-      cellFormula('=SUM(E7:E19)', {
+      cellFormula(`=SUM(E7:E${lastMonthRow1})`, {
         backgroundColor: totalRowRgb,
         numberFormat: CURRENCY_NUMBER_FORMAT,
         textFormat: { bold: true },
         horizontalAlignment: 'RIGHT',
         borders: { top: DARK_BORDER, bottom: DARK_BORDER, left: THIN_BORDER, right: THIN_BORDER },
       }),
-      cellFormula('=D20-E20', {
+      cellFormula(`=D${totalRow1}-E${totalRow1}`, {
         backgroundColor: totalRowRgb,
         numberFormat: CURRENCY_NUMBER_FORMAT,
         textFormat: { bold: true },
         horizontalAlignment: 'RIGHT',
         borders: { top: DARK_BORDER, bottom: DARK_BORDER, left: THIN_BORDER, right: THIN_BORDER },
       }),
-      cellFormula('=C20+D20-E20', {
+      cellFormula(`=C${totalRow1}+D${totalRow1}-E${totalRow1}`, {
         backgroundColor: lightTintRgb,
         numberFormat: CURRENCY_NUMBER_FORMAT,
         textFormat: { bold: true },
@@ -422,7 +436,7 @@ function buildSummaryTabRequests(
   // Usage Notes + Footer
   reqs.push({
     updateCells: {
-      start: { sheetId, rowIndex: 21, columnIndex: 0 },
+      start: { sheetId, rowIndex: notesHeaderRow0, columnIndex: 0 },
       fields: 'userEnteredValue,userEnteredFormat',
       rows: [
         {
@@ -439,7 +453,7 @@ function buildSummaryTabRequests(
             cellText(
               '1. This spreadsheet is the official view-only record maintained automatically by the MAKAccounts web application.\n' +
                 '2. Do not manually edit formulas, dates, or rows. All receipts and expenses must be recorded through MAKAccounts.\n' +
-                '3. Opening balance is configured once in Dec-2026; every subsequent month carries forward automatically from the prior month closing balance.',
+                `3. Opening balance is configured once in ${fy.firstMonthTab}; every subsequent month carries forward automatically from the prior month closing balance.`,
               {
                 wrapStrategy: 'WRAP',
                 verticalAlignment: 'TOP',

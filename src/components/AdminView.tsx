@@ -10,7 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { formatINR } from '../shared/constants.ts';
+import { formatINR, type FinancialYearConfig } from '../shared/constants.ts';
 import type {
   AccountConfig,
   AccountHealthCheckResult,
@@ -21,15 +21,18 @@ import { Button, Input, Label, Modal } from './ui/primitives.tsx';
 
 interface AdminViewProps {
   accounts: AccountConfig[];
+  fy: FinancialYearConfig;
   googleConfigured: boolean;
   onRefreshAccounts: () => Promise<void>;
 }
 
 export function AdminView({
   accounts,
+  fy,
   googleConfigured,
   onRefreshAccounts,
 }: AdminViewProps) {
+  const totalTabs = fy.monthCount + 1;
   const [openingInputs, setOpeningInputs] = useState<Record<string, string>>({});
   const [overrideLock, setOverrideLock] = useState<Record<string, boolean>>({});
   const [savingOpening, setSavingOpening] = useState<string | null>(null);
@@ -80,7 +83,7 @@ export function AdminView({
     setSavingOpening(acc.code);
     try {
       await api.setOpeningBalance(acc.code, raw, Boolean(overrideLock[acc.code]));
-      toast.success(`Dec-2026 opening balance updated for ${acc.display_name}.`);
+      toast.success(`${fy.firstMonthTab} opening balance updated for ${acc.display_name}.`);
       setOverrideLock((prev) => ({ ...prev, [acc.code]: false }));
       await onRefreshAccounts();
     } catch (err) {
@@ -96,7 +99,7 @@ export function AdminView({
       const res = await api.runHealthCheck(code);
       setHealthResults((prev) => ({ ...prev, [code]: res }));
       if (res.overallOk) {
-        toast.success(`${res.displayName}: All 13 months passed date & carry-forward checks.`);
+        toast.success(`${res.displayName}: All ${fy.monthCount} months passed date & carry-forward checks.`);
       } else {
         toast.error(`${res.displayName}: Health check detected issues.`);
       }
@@ -113,8 +116,8 @@ export function AdminView({
       const res = await api.provisionAccount(acc.code, false);
       toast.success(
         res.mode === 'google_sheets'
-          ? `Provisioned native 14-tab Google Sheet for ${acc.display_name}.`
-          : `Verified & synchronized 14-tab ledger template for ${acc.display_name}.`
+          ? `Provisioned native ${res.tabsCreated}-tab Google Sheet for ${acc.display_name}.`
+          : `Verified & synchronized ${res.tabsCreated}-tab ledger template for ${acc.display_name}.`
       );
       await onRefreshAccounts();
     } catch (err) {
@@ -168,7 +171,7 @@ export function AdminView({
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Ledger Administration & Integrity</h2>
           <p className="text-xs text-slate-500">
-            Configure Dec-2026 opening balances, verify 13-month carry-forward health, provision Google Sheets, and manage backups
+            Active Financial Year: {fy.label} ({fy.monthCount} months) · Configure opening balances, verify carry-forward health, provision Google Sheets, and manage backups
           </p>
         </div>
         <Button size="sm" variant="outline" onClick={() => setAddAccOpen(true)}>
@@ -177,14 +180,14 @@ export function AdminView({
         </Button>
       </div>
 
-      {/* Section 1: Opening Balances (One-time Dec-2026 B4) */}
+      {/* Section 1: Opening Balances (One-time first month B4) */}
       <section className="rounded-lg border border-slate-200 bg-white overflow-hidden">
         <div className="border-b border-slate-200 px-6 py-4">
           <h3 className="text-sm font-semibold text-slate-900">
-            Dec-2026 Opening Balance Setup (Cell B4)
+            {fy.firstMonthTab} Opening Balance Setup (Cell B4)
           </h3>
           <p className="mt-0.5 text-xs text-slate-500">
-            Dec-2026 B4 is the sole typed opening balance per account. Every subsequent month carries forward automatically from the prior month closing balance.
+            {fy.firstMonthTab} B4 is the sole typed opening balance per account for FY {fy.label}. Every subsequent month carries forward automatically from the prior month closing balance.
           </p>
         </div>
         <div className="divide-y divide-slate-200">
@@ -251,11 +254,11 @@ export function AdminView({
         <div className="border-b border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Workbook Provisioning & 13-Month Health Checks
+              Workbook Provisioning & {fy.monthCount}-Month Health Checks
             </h3>
             <p className="mt-0.5 text-xs text-slate-500">
               {googleConfigured
-                ? 'Google Service Account detected on server. Provisioning creates native 14-tab Google Spreadsheets with protected formulas.'
+                ? `Google Service Account detected on server. Provisioning creates native ${totalTabs}-tab Google Spreadsheets (${fy.label}) with protected formulas.`
                 : 'Running in SQLite Ledger Engine mode. Configure GOOGLE_SERVICE_ACCOUNT_JSON on the server and run provisioning to link live Google Spreadsheets.'}
             </p>
           </div>
@@ -277,7 +280,7 @@ export function AdminView({
                       <span>
                         {acc.backend_mode === 'google_sheets'
                           ? `Google Sheet ID: ${acc.spreadsheet_id}`
-                          : 'Local 14-tab template active'}
+                          : `Local ${totalTabs}-tab template active`}
                       </span>
                     </div>
                     <p className="text-sm font-semibold text-slate-900 mt-0.5">{acc.display_name}</p>
@@ -302,7 +305,7 @@ export function AdminView({
                       onClick={() => handleProvision(acc)}
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${provisioning === acc.code ? 'animate-spin' : ''}`} />
-                      {acc.spreadsheet_id ? 'Reprovision Sheet' : 'Provision 14 Tabs'}
+                      {acc.spreadsheet_id ? 'Reprovision Sheet' : `Provision ${totalTabs} Tabs`}
                     </Button>
                     <Button
                       size="sm"
@@ -331,7 +334,7 @@ export function AdminView({
                           <AlertTriangle className="h-4 w-4 text-red-700" />
                         )}
                         {health.overallOk
-                          ? 'All 13 months passed date safety, structure, and balance carry-forward verification.'
+                          ? `All ${fy.monthCount} months passed date safety, structure, and balance carry-forward verification.`
                           : 'One or more months failed integrity checks.'}
                       </span>
                       <span className="font-numeric font-normal opacity-80">
@@ -450,7 +453,7 @@ export function AdminView({
         open={addAccOpen}
         onClose={() => setAddAccOpen(false)}
         title="Add New Account Ledger"
-        description="Adding a new account requires zero code changes. Provisioning will automatically create its 14 tabs."
+        description={`Adding a new account requires zero code changes. Provisioning will automatically create its ${totalTabs} tabs for FY ${fy.label}.`}
       >
         <form onSubmit={handleCreateAccount} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">

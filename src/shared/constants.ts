@@ -2,9 +2,8 @@ export const ASSOCIATION_NAME = 'MAK The Address Apartment Owners Association (R
 export const ASSOCIATION_ADDRESS = 'Sturrock Road, Mangalore';
 export const ASSOCIATION_FOOTER = `${ASSOCIATION_NAME}  |  ${ASSOCIATION_ADDRESS}`;
 
-export const FY_LABEL = 'Dec 2026 – Dec 2027';
-export const FY_START_DATE = '2026-12-01';
-export const FY_END_DATE = '2027-12-31';
+export const DEFAULT_FY_START_MONTH = '2026-12';
+export const DEFAULT_FY_END_MONTH = '2027-12';
 
 export const PAYMENT_MODES = [
   'Cash',
@@ -17,8 +16,8 @@ export const PAYMENT_MODES = [
 export type PaymentMode = (typeof PAYMENT_MODES)[number];
 
 export interface MonthDefinition {
-  index: number; // 0..12
-  tabName: string; // e.g. 'Dec-2026'
+  index: number; // 0..(monthCount-1)
+  tabName: string; // e.g. 'Dec-2026' or 'Jan-2028'
   displayLabel: string; // e.g. 'December 2026'
   shortLabel: string; // e.g. 'Dec 2026'
   year: number;
@@ -28,6 +27,20 @@ export interface MonthDefinition {
   lastDateISO: string; // YYYY-MM-DD
   prevTab: string | null;
   nextTab: string | null;
+}
+
+export interface FinancialYearConfig {
+  startMonth: string; // YYYY-MM
+  endMonth: string; // YYYY-MM
+  label: string; // e.g. 'Dec 2026 – Dec 2027'
+  shortPeriod: string; // e.g. '2026-27' or '2028'
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  firstMonthTab: string; // e.g. 'Dec-2026'
+  firstMonthShort: string; // e.g. 'Dec 2026'
+  firstMonthCompact: string; // e.g. 'Dec-26'
+  monthCount: number; // e.g. 13 or 12
+  months: MonthDefinition[];
 }
 
 const MONTH_NAMES_SHORT = [
@@ -50,59 +63,144 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-const RAW_MONTHS: Array<{ year: number; month: number }> = [
-  { year: 2026, month: 12 },
-  { year: 2027, month: 1 },
-  { year: 2027, month: 2 },
-  { year: 2027, month: 3 },
-  { year: 2027, month: 4 },
-  { year: 2027, month: 5 },
-  { year: 2027, month: 6 },
-  { year: 2027, month: 7 },
-  { year: 2027, month: 8 },
-  { year: 2027, month: 9 },
-  { year: 2027, month: 10 },
-  { year: 2027, month: 11 },
-  { year: 2027, month: 12 },
-];
+function parseYearMonth(raw: string | undefined, fallback: string): { year: number; month: number } {
+  const cleaned = (raw || '').trim();
+  const match = /^(\d{4})-(\d{2})$/.exec(cleaned);
+  if (match) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    if (year >= 2020 && year <= 2100 && month >= 1 && month <= 12) {
+      return { year, month };
+    }
+  }
+  const [fy, fm] = fallback.split('-').map(Number);
+  return { year: fy, month: fm };
+}
 
-export const FY_MONTHS: MonthDefinition[] = RAW_MONTHS.map(({ year, month }, idx) => {
-  const shortMonth = MONTH_NAMES_SHORT[month - 1];
-  const fullMonth = MONTH_NAMES_FULL[month - 1];
-  const days = getDaysInMonth(year, month);
-  const tabName = `${shortMonth}-${year}`;
-  const prevRaw = idx > 0 ? RAW_MONTHS[idx - 1] : null;
-  const nextRaw = idx < RAW_MONTHS.length - 1 ? RAW_MONTHS[idx + 1] : null;
+export function buildFinancialYearConfig(
+  startMonthInput?: string,
+  endMonthInput?: string
+): FinancialYearConfig {
+  const start = parseYearMonth(startMonthInput, DEFAULT_FY_START_MONTH);
+  const end = parseYearMonth(endMonthInput, DEFAULT_FY_END_MONTH);
+
+  const startTotal = start.year * 12 + (start.month - 1);
+  const endTotal = end.year * 12 + (end.month - 1);
+
+  // Guard against inverted or excessively long ranges (> 24 months); fall back to default
+  const validRange = endTotal >= startTotal && endTotal - startTotal + 1 <= 24;
+  const effectiveStart = validRange ? start : parseYearMonth(DEFAULT_FY_START_MONTH, DEFAULT_FY_START_MONTH);
+  const effectiveEnd = validRange ? end : parseYearMonth(DEFAULT_FY_END_MONTH, DEFAULT_FY_END_MONTH);
+
+  const rawMonths: Array<{ year: number; month: number }> = [];
+  let y = effectiveStart.year;
+  let m = effectiveStart.month;
+  while (y < effectiveEnd.year || (y === effectiveEnd.year && m <= effectiveEnd.month)) {
+    rawMonths.push({ year: y, month: m });
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+
+  const months: MonthDefinition[] = rawMonths.map(({ year, month }, idx) => {
+    const shortMonth = MONTH_NAMES_SHORT[month - 1];
+    const fullMonth = MONTH_NAMES_FULL[month - 1];
+    const days = getDaysInMonth(year, month);
+    const tabName = `${shortMonth}-${year}`;
+    const prevRaw = idx > 0 ? rawMonths[idx - 1] : null;
+    const nextRaw = idx < rawMonths.length - 1 ? rawMonths[idx + 1] : null;
+    return {
+      index: idx,
+      tabName,
+      displayLabel: `${fullMonth} ${year}`,
+      shortLabel: `${shortMonth} ${year}`,
+      year,
+      month,
+      daysInMonth: days,
+      firstDateISO: `${year}-${pad2(month)}-01`,
+      lastDateISO: `${year}-${pad2(month)}-${pad2(days)}`,
+      prevTab: prevRaw ? `${MONTH_NAMES_SHORT[prevRaw.month - 1]}-${prevRaw.year}` : null,
+      nextTab: nextRaw ? `${MONTH_NAMES_SHORT[nextRaw.month - 1]}-${nextRaw.year}` : null,
+    };
+  });
+
+  const first = months[0];
+  const last = months[months.length - 1];
+  const shortPeriod =
+    first.year === last.year
+      ? String(first.year)
+      : `${first.year}-${String(last.year).slice(-2)}`;
+
   return {
-    index: idx,
-    tabName,
-    displayLabel: `${fullMonth} ${year}`,
-    shortLabel: `${shortMonth} ${year}`,
-    year,
-    month,
-    daysInMonth: days,
-    firstDateISO: `${year}-${pad2(month)}-01`,
-    lastDateISO: `${year}-${pad2(month)}-${pad2(days)}`,
-    prevTab: prevRaw ? `${MONTH_NAMES_SHORT[prevRaw.month - 1]}-${prevRaw.year}` : null,
-    nextTab: nextRaw ? `${MONTH_NAMES_SHORT[nextRaw.month - 1]}-${nextRaw.year}` : null,
+    startMonth: `${first.year}-${pad2(first.month)}`,
+    endMonth: `${last.year}-${pad2(last.month)}`,
+    label: `${first.shortLabel} – ${last.shortLabel}`,
+    shortPeriod,
+    startDate: first.firstDateISO,
+    endDate: last.lastDateISO,
+    firstMonthTab: first.tabName,
+    firstMonthShort: first.shortLabel,
+    firstMonthCompact: `${MONTH_NAMES_SHORT[first.month - 1]}-${String(first.year).slice(-2)}`,
+    monthCount: months.length,
+    months,
   };
-});
+}
 
+export const DEFAULT_FY_CONFIG: FinancialYearConfig = buildFinancialYearConfig(
+  DEFAULT_FY_START_MONTH,
+  DEFAULT_FY_END_MONTH
+);
+
+let cachedEnvKey = '';
+let cachedEnvConfig: FinancialYearConfig | null = null;
+
+/**
+ * Resolves the active Financial Year dynamically from FY_START_MONTH & FY_END_MONTH
+ * on the server (or returns DEFAULT_FY_CONFIG in the browser until /api/auth/me loads).
+ */
+export function getActiveFyConfig(): FinancialYearConfig {
+  if (typeof process !== 'undefined' && process.env) {
+    const startEnv = process.env.FY_START_MONTH?.trim() || DEFAULT_FY_START_MONTH;
+    const endEnv = process.env.FY_END_MONTH?.trim() || DEFAULT_FY_END_MONTH;
+    const key = `${startEnv}|${endEnv}`;
+    if (cachedEnvConfig && cachedEnvKey === key) {
+      return cachedEnvConfig;
+    }
+    cachedEnvKey = key;
+    cachedEnvConfig = buildFinancialYearConfig(startEnv, endEnv);
+    return cachedEnvConfig;
+  }
+  return DEFAULT_FY_CONFIG;
+}
+
+// Legacy default exports (used as initial fallbacks; prefer getActiveFyConfig() or server-provided fy)
+export const FY_LABEL = DEFAULT_FY_CONFIG.label;
+export const FY_START_DATE = DEFAULT_FY_CONFIG.startDate;
+export const FY_END_DATE = DEFAULT_FY_CONFIG.endDate;
+export const FY_MONTHS: MonthDefinition[] = DEFAULT_FY_CONFIG.months;
 export const FY_MONTH_MAP: Record<string, MonthDefinition> = Object.fromEntries(
   FY_MONTHS.map((m) => [m.tabName, m])
 );
 
-export function getMonthDefByTab(tabName: string): MonthDefinition | undefined {
-  return FY_MONTH_MAP[tabName];
+export function getMonthDefByTab(
+  tabName: string,
+  fy: FinancialYearConfig = getActiveFyConfig()
+): MonthDefinition | undefined {
+  return fy.months.find((m) => m.tabName === tabName);
 }
 
-export function getMonthDefForDate(isoDate: string): MonthDefinition | undefined {
+export function getMonthDefForDate(
+  isoDate: string,
+  fy: FinancialYearConfig = getActiveFyConfig()
+): MonthDefinition | undefined {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return undefined;
   const [yStr, mStr, dStr] = isoDate.split('-');
   const year = Number(yStr);
   const month = Number(mStr);
   const day = Number(dStr);
-  const def = FY_MONTHS.find((m) => m.year === year && m.month === month);
+  const def = fy.months.find((m) => m.year === year && m.month === month);
   if (!def) return undefined;
   if (day < 1 || day > def.daysInMonth) return undefined;
   return def;
@@ -142,7 +240,10 @@ export function getDayOfMonth(isoDate: string): number {
  * Format numeric amount in Indian Rupee grouping with 2 decimal places.
  * Example: 123456.5 -> "1,23,456.50", -500 -> "-500.00"
  */
-export function formatINR(amount: number | null | undefined, options?: { showSymbol?: boolean; zeroAsDash?: boolean }): string {
+export function formatINR(
+  amount: number | null | undefined,
+  options?: { showSymbol?: boolean; zeroAsDash?: boolean }
+): string {
   const showSymbol = options?.showSymbol ?? true;
   const zeroAsDash = options?.zeroAsDash ?? false;
   if (amount === null || amount === undefined || Number.isNaN(amount)) {

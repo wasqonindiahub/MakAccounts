@@ -1,4 +1,4 @@
-import type { PaymentMode } from './constants.ts';
+import type { FinancialYearConfig, PaymentMode } from './constants.ts';
 
 export type UserRole = 'admin' | 'accountant';
 
@@ -33,6 +33,7 @@ export interface AuthSessionResponse {
   csrfToken: string | null;
   accounts: AccountConfig[];
   googleConfigured: boolean;
+  fy: FinancialYearConfig;
 }
 
 export interface LedgerRow {

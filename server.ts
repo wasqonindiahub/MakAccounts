@@ -6,6 +6,7 @@ import { createExpressApp } from './server/app.ts';
 import { startDailyBackupScheduler } from './server/backup.ts';
 import { isGoogleServiceAccountConfigured } from './server/db.ts';
 import { useGoogleSystemStore } from './server/store.ts';
+import { getActiveFyConfig } from './src/shared/constants.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -29,9 +30,11 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
+    const fy = getActiveFyConfig();
     console.log(
       `[MAKAccounts] Server running on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'development'})`
     );
+    console.log(`[MAKAccounts] Financial Year: ${fy.label} (${fy.monthCount} months)`);
     console.log(
       `[MAKAccounts] System Vault: ${useGoogleSystemStore() ? 'Google Sheets (GOOGLE_SYSTEM_SPREADSHEET_ID active)' : 'Local SQLite (data/makaccounts.db)'}`
     );

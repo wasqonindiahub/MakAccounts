@@ -1,11 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import {
-  FY_END_DATE,
-  FY_START_DATE,
   PAYMENT_MODES,
   formatDateSheet,
   formatINR,
+  type FinancialYearConfig,
   type PaymentMode,
 } from '../shared/constants.ts';
 import type { AccountConfig, LedgerRow, MonthLedgerData } from '../shared/types.ts';
@@ -16,6 +15,7 @@ interface EntryModalProps {
   open: boolean;
   mode: 'add' | 'edit';
   account: AccountConfig;
+  fy: FinancialYearConfig;
   initialDate?: string;
   editContext?: { monthTab: string; row: LedgerRow } | null;
   onClose: () => void;
@@ -26,12 +26,13 @@ export function EntryModal({
   open,
   mode,
   account,
+  fy,
   initialDate,
   editContext,
   onClose,
   onSaved,
 }: EntryModalProps) {
-  const [date, setDate] = useState(initialDate || FY_START_DATE);
+  const [date, setDate] = useState(initialDate || fy.startDate);
   const [entryType, setEntryType] = useState<'receipt' | 'expense'>('receipt');
   const [amountStr, setAmountStr] = useState('');
   const [particulars, setParticulars] = useState('');
@@ -72,14 +73,14 @@ export function EntryModal({
       setPaymentMode((r.mode as PaymentMode) || 'UPI');
       setVoucherNo(r.voucherNo);
     } else {
-      setDate(initialDate || FY_START_DATE);
+      setDate(initialDate || fy.startDate);
       setEntryType('receipt');
       setAmountStr('');
       setParticulars('');
       setPaymentMode('UPI');
       setVoucherNo('');
     }
-  }, [open, mode, initialDate, editContext]);
+  }, [open, mode, initialDate, editContext, fy.startDate]);
 
   const checkVoucherLive = async (val: string) => {
     const trimmed = val.trim();
@@ -111,8 +112,8 @@ export function EntryModal({
 
   const validateLocal = (): boolean => {
     setError(null);
-    if (!date || date < FY_START_DATE || date > FY_END_DATE) {
-      setError(`Date must fall within FY Dec-2026 to Dec-2027 (${FY_START_DATE} to ${FY_END_DATE}).`);
+    if (!date || date < fy.startDate || date > fy.endDate) {
+      setError(`Date must fall within FY ${fy.label} (${fy.startDate} to ${fy.endDate}).`);
       return false;
     }
     if (!particulars.trim()) {
@@ -314,12 +315,12 @@ export function EntryModal({
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <Label htmlFor="entry-date">Date (FY Dec-2026 to Dec-2027)</Label>
+              <Label htmlFor="entry-date">Date (FY {fy.label})</Label>
               <Input
                 id="entry-date"
                 type="date"
-                min={FY_START_DATE}
-                max={FY_END_DATE}
+                min={fy.startDate}
+                max={fy.endDate}
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
                 required
@@ -351,7 +352,7 @@ export function EntryModal({
               maxLength={300}
               placeholder={
                 entryType === 'receipt'
-                  ? 'e.g. Maintenance dues — Flat 304 (Dec 2026)'
+                  ? `e.g. Maintenance dues — Flat 304 (${fy.firstMonthShort})`
                   : 'e.g. MESCOM common area electricity bill'
               }
               value={particulars}
@@ -381,7 +382,7 @@ export function EntryModal({
                 id="entry-voucher"
                 type="text"
                 maxLength={80}
-                placeholder={`e.g. ${account.code}-2026-001`}
+                placeholder={`e.g. ${account.code}-${fy.months[0]?.year || 2026}-001`}
                 className="font-numeric"
                 value={voucherNo}
                 onChange={(e) => setVoucherNo(e.target.value)}

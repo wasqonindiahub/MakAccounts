@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, KeyRound, Eye, EyeOff } from 'lucide-react';
-import { ASSOCIATION_ADDRESS, ASSOCIATION_NAME, FY_LABEL } from '../shared/constants.ts';
+import {
+  ASSOCIATION_ADDRESS,
+  ASSOCIATION_NAME,
+  type FinancialYearConfig,
+} from '../shared/constants.ts';
 import type { AccountConfig, UserPublic } from '../shared/types.ts';
 import { api, ApiError } from '../lib/api.ts';
 import { Button, Input, Label, Modal } from './ui/primitives.tsx';
@@ -8,11 +12,13 @@ import { Button, Input, Label, Modal } from './ui/primitives.tsx';
 interface AuthScreenProps {
   initialized: boolean;
   mustChangePasswordUser: UserPublic | null;
+  fy: FinancialYearConfig;
   onAuthenticated: (data: {
     user: UserPublic;
     csrfToken: string;
     accounts: AccountConfig[];
     googleConfigured: boolean;
+    fy: FinancialYearConfig;
   }) => void;
   onPasswordChanged: (user: UserPublic, csrfToken: string) => void;
   onLogout: () => void;
@@ -21,6 +27,7 @@ interface AuthScreenProps {
 export function AuthScreen({
   initialized,
   mustChangePasswordUser,
+  fy,
   onAuthenticated,
   onPasswordChanged,
   onLogout,
@@ -107,7 +114,7 @@ export function AuthScreen({
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">MAKAccounts</h1>
           <p className="mt-1.5 text-sm font-medium text-slate-700">{ASSOCIATION_NAME}</p>
           <p className="mt-0.5 text-xs text-slate-500">
-            {ASSOCIATION_ADDRESS} · FY {FY_LABEL}
+            {ASSOCIATION_ADDRESS} · FY {fy.label}
           </p>
         </div>
 

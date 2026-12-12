@@ -1,3 +1,4 @@
+import type { FinancialYearConfig } from '../shared/constants.ts';
 import type {
   AccountConfig,
   AccountHealthCheckResult,
@@ -81,15 +82,21 @@ export const api = {
   // Auth
   getSession: () => request<AuthSessionResponse>('/api/auth/me'),
   setupInitialAdmin: (username: string, password: string) =>
-    request<{ user: UserPublic; csrfToken: string; accounts: AccountConfig[]; googleConfigured: boolean }>(
-      '/api/auth/setup',
-      { method: 'POST', body: JSON.stringify({ username, password }) }
-    ),
+    request<{
+      user: UserPublic;
+      csrfToken: string;
+      accounts: AccountConfig[];
+      googleConfigured: boolean;
+      fy: FinancialYearConfig;
+    }>('/api/auth/setup', { method: 'POST', body: JSON.stringify({ username, password }) }),
   login: (username: string, password: string) =>
-    request<{ user: UserPublic; csrfToken: string; accounts: AccountConfig[]; googleConfigured: boolean }>(
-      '/api/auth/login',
-      { method: 'POST', body: JSON.stringify({ username, password }) }
-    ),
+    request<{
+      user: UserPublic;
+      csrfToken: string;
+      accounts: AccountConfig[];
+      googleConfigured: boolean;
+      fy: FinancialYearConfig;
+    }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: boolean; user: UserPublic; csrfToken: string }>('/api/auth/change-password', {

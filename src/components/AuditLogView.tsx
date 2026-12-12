@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { FY_MONTHS } from '../shared/constants.ts';
+import type { FinancialYearConfig } from '../shared/constants.ts';
 import type { AccountConfig, AuditLogRecord, LoginEventRecord } from '../shared/types.ts';
 import { api } from '../lib/api.ts';
 import { Button, Select } from './ui/primitives.tsx';
 
 interface AuditLogViewProps {
   accounts: AccountConfig[];
+  fy: FinancialYearConfig;
 }
 
 function summarizePayload(obj: Record<string, unknown> | null): string {
@@ -25,7 +26,7 @@ function summarizePayload(obj: Record<string, unknown> | null): string {
   return parts.length > 0 ? parts.join(' · ') : JSON.stringify(obj);
 }
 
-export function AuditLogView({ accounts }: AuditLogViewProps) {
+export function AuditLogView({ accounts, fy }: AuditLogViewProps) {
   const [tab, setTab] = useState<'ledger' | 'logins'>('ledger');
   const [accountFilter, setAccountFilter] = useState('ALL');
   const [actionFilter, setActionFilter] = useState('ALL');
@@ -135,7 +136,7 @@ export function AuditLogView({ accounts }: AuditLogViewProps) {
             >
               <option value="ALL">All Months</option>
               <option value="Summary">Summary</option>
-              {FY_MONTHS.map((m) => (
+              {fy.months.map((m) => (
                 <option key={m.tabName} value={m.tabName}>
                   {m.tabName}
                 </option>
