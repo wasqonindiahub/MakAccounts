@@ -11,6 +11,7 @@ import type {
   MonthLedgerData,
   UpdateEntryPayload,
   UserPublic,
+  UserRole,
 } from '../shared/types.ts';
 
 let csrfTokenMemory: string | null = null;
@@ -167,7 +168,7 @@ export const api = {
   createUser: (payload: {
     username: string;
     password: string;
-    role: 'admin' | 'accountant';
+    role: UserRole;
     allowed_accounts: string[];
     must_change_password: boolean;
   }) =>
@@ -178,7 +179,7 @@ export const api = {
   updateUser: (
     userId: number,
     payload: {
-      role?: 'admin' | 'accountant';
+      role?: UserRole;
       allowed_accounts?: string[];
       is_active?: boolean;
       unlock?: boolean;
@@ -188,10 +189,10 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
-  resetUserPassword: (userId: number, newPassword: string) =>
+  resetUserPassword: (userId: number, newPassword: string, mustChangePassword?: boolean) =>
     request<{ ok: boolean }>(`/api/admin/users/${userId}/reset-password`, {
       method: 'POST',
-      body: JSON.stringify({ newPassword }),
+      body: JSON.stringify({ newPassword, mustChangePassword }),
     }),
   getAuditLog: (filters?: { account?: string; action?: string; monthTab?: string }) => {
     const qs = new URLSearchParams();

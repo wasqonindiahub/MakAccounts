@@ -27,6 +27,7 @@ interface MonthLedgerViewProps {
   ledger: MonthLedgerData | null;
   fy: FinancialYearConfig;
   loading: boolean;
+  readOnly?: boolean;
   onSelectMonth: (monthTab: string) => void;
   onBackToDashboard: () => void;
   onOpenAddEntry: (prefillDate?: string) => void;
@@ -40,6 +41,7 @@ export function MonthLedgerView({
   ledger,
   fy,
   loading,
+  readOnly = false,
   onSelectMonth,
   onBackToDashboard,
   onOpenAddEntry,
@@ -174,7 +176,7 @@ export function MonthLedgerView({
               {exportingPdf ? 'Exporting...' : 'Export PDF'}
             </Button>
 
-            {ledger.account.spreadsheet_url && (
+            {!readOnly && ledger.account.spreadsheet_url && (
               <a
                 href={ledger.account.spreadsheet_url}
                 target="_blank"
@@ -186,14 +188,16 @@ export function MonthLedgerView({
               </a>
             )}
 
-            <Button
-              size="sm"
-              onClick={() => onOpenAddEntry(ledger.firstDateISO)}
-              className={isSF ? 'bg-blue-800 hover:bg-blue-900 text-white' : 'bg-emerald-800 hover:bg-emerald-900 text-white'}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Entry
-            </Button>
+            {!readOnly && (
+              <Button
+                size="sm"
+                onClick={() => onOpenAddEntry(ledger.firstDateISO)}
+                className={isSF ? 'bg-blue-800 hover:bg-blue-900 text-white' : 'bg-emerald-800 hover:bg-emerald-900 text-white'}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Entry
+              </Button>
+            )}
           </div>
         </div>
 
@@ -284,7 +288,7 @@ export function MonthLedgerView({
                 <th className="py-2.5 px-3 font-semibold w-32 text-right">Receipts (₹)</th>
                 <th className="py-2.5 px-3 font-semibold w-32 text-right">Expenses (₹)</th>
                 <th className="py-2.5 px-3 font-semibold w-36 text-right">Balance (₹)</th>
-                <th className="py-2.5 px-3 font-semibold w-24 text-right">Actions</th>
+                {!readOnly && <th className="py-2.5 px-3 font-semibold w-24 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 text-xs">
@@ -302,13 +306,13 @@ export function MonthLedgerView({
                 <td className="py-2.5 px-3 text-right font-numeric">
                   {formatINR(ledger.openingBalance, { showSymbol: false })}
                 </td>
-                <td className="py-2.5 px-3" />
+                {!readOnly && <td className="py-2.5 px-3" />}
               </tr>
 
               {/* Day Rows */}
               {filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-10 px-4 text-center text-sm text-slate-500">
+                  <td colSpan={readOnly ? 8 : 9} className="py-10 px-4 text-center text-sm text-slate-500">
                     {entriesOnly
                       ? `No entries recorded in ${ledger.monthDisplayLabel} yet.`
                       : 'No rows match your search filter.'}
@@ -354,41 +358,43 @@ export function MonthLedgerView({
                       >
                         {row.balance !== null ? formatINR(row.balance, { showSymbol: false }) : ''}
                       </td>
-                      <td className="py-2 px-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          {row.hasEntry ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => onEditRow(row)}
-                                title="Edit entry"
-                                aria-label={`Edit entry on ${row.dateFormatted}`}
-                                className="rounded p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900 cursor-pointer"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeleteRow(row)}
-                                title="Delete entry"
-                                aria-label={`Delete entry on ${row.dateFormatted}`}
-                                className="rounded p-1.5 text-slate-500 hover:bg-red-100 hover:text-red-700 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </>
-                          ) : null}
-                          <button
-                            type="button"
-                            onClick={() => onOpenAddEntry(row.dayKey)}
-                            title={`Add entry on ${row.dateFormatted}`}
-                            aria-label={`Add entry on ${row.dateFormatted}`}
-                            className="rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-900 cursor-pointer"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
+                      {!readOnly && (
+                        <td className="py-2 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {row.hasEntry ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => onEditRow(row)}
+                                  title="Edit entry"
+                                  aria-label={`Edit entry on ${row.dateFormatted}`}
+                                  className="rounded p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900 cursor-pointer"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteRow(row)}
+                                  title="Delete entry"
+                                  aria-label={`Delete entry on ${row.dateFormatted}`}
+                                  className="rounded p-1.5 text-slate-500 hover:bg-red-100 hover:text-red-700 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() => onOpenAddEntry(row.dayKey)}
+                              title={`Add entry on ${row.dateFormatted}`}
+                              aria-label={`Add entry on ${row.dateFormatted}`}
+                              className="rounded p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-900 cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })
@@ -413,7 +419,7 @@ export function MonthLedgerView({
                 <td className="py-2.5 px-3 text-right font-numeric">
                   {formatINR(ledger.closingBalance, { showSymbol: false })}
                 </td>
-                <td className="py-2.5 px-3" />
+                {!readOnly && <td className="py-2.5 px-3" />}
               </tr>
 
               <tr className={`border-t border-slate-300 text-xs font-bold ${closingTint}`}>
@@ -427,7 +433,7 @@ export function MonthLedgerView({
                 <td className="py-2.5 px-3 text-right font-numeric text-sm">
                   {formatINR(ledger.closingBalance)}
                 </td>
-                <td className="py-2.5 px-3" />
+                {!readOnly && <td className="py-2.5 px-3" />}
               </tr>
             </tfoot>
           </table>

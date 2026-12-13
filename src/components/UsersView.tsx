@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { KeyRound, Plus, Unlock, UserCheck, UserX } from 'lucide-react';
 import { toast } from 'sonner';
-import type { AccountConfig, UserPublic } from '../shared/types.ts';
+import type { AccountConfig, UserPublic, UserRole } from '../shared/types.ts';
 import { api, ApiError } from '../lib/api.ts';
 import { Button, Input, Label, Modal, Select } from './ui/primitives.tsx';
 
@@ -9,6 +9,12 @@ interface UsersViewProps {
   accounts: AccountConfig[];
   currentUser: UserPublic;
 }
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  admin: 'Administrator',
+  accountant: 'Accountant',
+  viewer: 'Committee Viewer (Read-Only)',
+};
 
 export function UsersView({ accounts, currentUser }: UsersViewProps) {
   const [users, setUsers] = useState<UserPublic[]>([]);
@@ -18,9 +24,9 @@ export function UsersView({ accounts, currentUser }: UsersViewProps) {
   const [createOpen, setCreateOpen] = useState(false);
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [newRole, setNewRole] = useState<'accountant' | 'admin'>('accountant');
+  const [newRole, setNewRole] = useState<UserRole>('viewer');
   const [newAllowed, setNewAllowed] = useState<string[]>(accounts.map((a) => a.code));
-  const [forceChange, setForceChange] = useState(true);
+  const [forceChange, setForceChange] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -51,11 +57,20 @@ export function UsersView({ accounts, currentUser }: UsersViewProps) {
     );
   };
 
+  const createMinPwLength = newRole === 'viewer' ? 6 : 10;
+  const resetMinPwLength = resetTarget?.role === 'viewer' ? 6 : 10;
+
+  const handleRoleChange = (role: UserRole) => {
+    setNewRole(role);
+    setForceChange(role !== 'viewer');
+    setCreateError(null);
+  };
+
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
-    if (newPassword.length < 10) {
-      setCreateError('Password must be at least 10 characters.');
+    if (newPassword.length < createMinPwLength) {
+      setCreateError(`Password must be at least ${createMinPwLength} characters.`);
       return;
     }
     if (newAllowed.length === 0) {
@@ -71,11 +86,12 @@ export function UsersView({ accounts, currentUser }: UsersViewProps) {
         allowed_accounts: newAllowed,
         must_change_password: forceChange,
       });
-      toast.success(`Created user "${newUsername.trim()}".`);
+      toast.success(`Created user "${newUsername.trim()}" (${ROLE_LABELS[newRole]}).`);
       setCreateOpen(false);
       setNewUsername('');
       setNewPassword('');
-      setNewRole('accountant');
+      setNewRole('viewer');
+      setForceChange(false);
       setNewAllowed(accounts.map((a) => a.code));
       loadUsers();
     } catch (err) {
@@ -127,14 +143,19 @@ export function UsersView({ accounts, currentUser }: UsersViewProps) {
     e.preventDefault();
     if (!resetTarget) return;
     setResetError(null);
-    if (tempPassword.length < 10) {
-      setResetError('Temporary password must be at least 10 characters.');
+    if (tempPassword.length < resetMinPwLength) {
+      setResetError(`Password must be at least ${resetMinPwLength} characters.`);
       return;
     }
     setSubmitting(true);
     try {
-      await api.resetUserPassword(resetTarget.id, tempPassword);
-      toast.success(`Password reset for ${resetTarget.username}. They must change it on next sign-in.`);
+      const requireChange = resetTarget.role !== 'viewer';
+      await api.resetUserPassword(resetTarget.id, tempPassword, requireChange);
+      toast.success(
+        requireChange
+          ? `Password reset for ${resetTarget.username}. They must change it on next sign-in.`
+          : `Password updated for ${resetTarget.username}. They can sign in immediately.`
+      );
       setResetTarget(null);
       setTempPassword('');
       loadUsers();
@@ -151,7 +172,7 @@ export function UsersView({ accounts, currentUser }: UsersViewProps) {
         <div>
           <h2 className="text-lg font-semibold text-slate-900">User & Account Access Management</h2>
           <p className="text-xs text-slate-500">
-            Create accountant accounts, scope access per ledger (MA / SF), disable accounts, or issue forced password resets
+            Create committee viewer (read-only) or accountant accounts, scope access per ledger (MA / SF), disable accounts, or reset passwords
           </p>
         </div>
         <Button size="sm" onClick={() => setCreateOpen(true)}>
@@ -166,7 +187,7 @@ export function UsersView({ accounts, currentUser }: UsersViewProps) {
             <thead>
               <tr className="border-b border-slate-200 bg-slate-900 text-white text-xs">
                 <th className="py-2.5 px-4 font-semibold">Username</th>
-                <th className="py-2.5 px-4 font-semibold w-28">Role</th>
+                <th className="py-2.5 px-4 font-semibold w-52">Role</th>
                 <th className="py-2.5 px-4 font-semibold">Allowed Accounts</th>
                 <th className="py-2.5 px-4 font-semibold w-36">Status</th>
                 <th className="py-2.5 px-4 font-semibold text-right w-56">Actions</th>
@@ -192,7 +213,7 @@ export function UsersView({ accounts, currentUser }: UsersViewProps) {
                           <span className="ml-2 font-normal text-slate-400">· You</span>
                         )}
                       </td>
-                      <td className="py-3 px-4 capitalize text-slate-700">{u.role}</td>
+                      <td className="py-3 px-4 text-slate-700">{ROLE_LABELS[u.role] || u.role}</td>
                       <td className="py-3 px-4">
                         <div className="flex flex-wrap items-center gap-3">
                           {accounts.map((acc) => {
@@ -281,41 +302,44 @@ export function UsersView({ accounts, currentUser }: UsersViewProps) {
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="Create Accountant / Admin User"
-        description="Minimum password length is 10 characters. Passwords are stored only as salted bcrypt hashes."
+        title="Create Association User"
+        description="Committee Viewers have read-only access (6+ char password). Accountants & Administrators require 10+ char passwords."
       >
         <form onSubmit={handleCreateUser} className="space-y-4">
+          <div>
+            <Label htmlFor="cu-role">Role</Label>
+            <Select
+              id="cu-role"
+              value={newRole}
+              onChange={(e) => handleRoleChange(e.target.value as UserRole)}
+            >
+              <option value="viewer">Committee Viewer (Read-Only)</option>
+              <option value="accountant">Accountant (Can Add / Edit Entries)</option>
+              <option value="admin">Administrator (Full Access)</option>
+            </Select>
+          </div>
           <div>
             <Label htmlFor="cu-user">Username</Label>
             <Input
               id="cu-user"
               value={newUsername}
               onChange={(e) => setNewUsername(e.target.value)}
-              placeholder="e.g. accountant1"
+              placeholder={newRole === 'viewer' ? 'e.g. committee or treasurer' : 'e.g. accountant1'}
               required
             />
           </div>
           <div>
-            <Label htmlFor="cu-pass">Initial Password (min. 10 chars)</Label>
+            <Label htmlFor="cu-pass">
+              Initial Password (min. {createMinPwLength} chars)
+            </Label>
             <Input
               id="cu-pass"
               type="password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              minLength={10}
+              minLength={createMinPwLength}
               required
             />
-          </div>
-          <div>
-            <Label htmlFor="cu-role">Role</Label>
-            <Select
-              id="cu-role"
-              value={newRole}
-              onChange={(e) => setNewRole(e.target.value as 'accountant' | 'admin')}
-            >
-              <option value="accountant">Accountant</option>
-              <option value="admin">Administrator</option>
-            </Select>
           </div>
           <div>
             <Label>Allowed Accounts</Label>
@@ -364,17 +388,25 @@ export function UsersView({ accounts, currentUser }: UsersViewProps) {
         open={Boolean(resetTarget)}
         onClose={() => setResetTarget(null)}
         title={`Reset Password — ${resetTarget?.username ?? ''}`}
-        description="Active sessions will be invalidated and the user will be forced to set a new password on next sign-in."
+        description={
+          resetTarget?.role === 'viewer'
+            ? 'Active sessions will be signed out and the committee member can sign in right away with this new password.'
+            : 'Active sessions will be invalidated and the user will be forced to set a new password on next sign-in.'
+        }
       >
         <form onSubmit={handleResetPassword} className="space-y-4">
           <div>
-            <Label htmlFor="rp-temp">Temporary Password (min. 10 characters)</Label>
+            <Label htmlFor="rp-temp">
+              {resetTarget?.role === 'viewer'
+                ? `New Password (min. ${resetMinPwLength} characters)`
+                : `Temporary Password (min. ${resetMinPwLength} characters)`}
+            </Label>
             <Input
               id="rp-temp"
               type="password"
               value={tempPassword}
               onChange={(e) => setTempPassword(e.target.value)}
-              minLength={10}
+              minLength={resetMinPwLength}
               required
             />
           </div>

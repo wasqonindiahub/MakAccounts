@@ -1,6 +1,6 @@
 import type { FinancialYearConfig, PaymentMode } from './constants.ts';
 
-export type UserRole = 'admin' | 'accountant';
+export type UserRole = 'admin' | 'accountant' | 'viewer';
 
 export interface AccountConfig {
   code: string;

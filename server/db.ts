@@ -125,7 +125,7 @@ async function initializeSchema(db: Client): Promise<void> {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT NOT NULL UNIQUE COLLATE NOCASE,
       password_hash TEXT NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('admin', 'accountant')),
+      role TEXT NOT NULL CHECK (role IN ('admin', 'accountant', 'viewer')),
       allowed_accounts TEXT NOT NULL DEFAULT '["MA","SF"]',
       is_active INTEGER NOT NULL DEFAULT 1,
       must_change_password INTEGER NOT NULL DEFAULT 0,
@@ -228,6 +228,54 @@ async function initializeSchema(db: Client): Promise<void> {
     await db.execute('ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1');
   } catch {
     // Column already exists
+  }
+
+  // Upgrade legacy SQLite `users` table CHECK constraint to support 'viewer' role
+  try {
+    const schemaRes = await db.execute(
+      `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'`
+    );
+    const createSql = String(schemaRes.rows[0]?.sql || '');
+    if (createSql && !createSql.includes("'viewer'")) {
+      await db.execute('PRAGMA foreign_keys = OFF');
+      await db.batch(
+        [
+          {
+            sql: `CREATE TABLE users_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+              password_hash TEXT NOT NULL,
+              role TEXT NOT NULL CHECK (role IN ('admin', 'accountant', 'viewer')),
+              allowed_accounts TEXT NOT NULL DEFAULT '["MA","SF"]',
+              is_active INTEGER NOT NULL DEFAULT 1,
+              must_change_password INTEGER NOT NULL DEFAULT 0,
+              failed_attempts INTEGER NOT NULL DEFAULT 0,
+              locked_until TEXT,
+              session_version INTEGER NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL DEFAULT (datetime('now')),
+              updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )`,
+            args: [],
+          },
+          {
+            sql: `INSERT INTO users_new (id, username, password_hash, role, allowed_accounts, is_active, must_change_password, failed_attempts, locked_until, session_version, created_at, updated_at)
+                  SELECT id, username, password_hash, role, allowed_accounts, is_active, must_change_password, failed_attempts, locked_until, session_version, created_at, updated_at FROM users`,
+            args: [],
+          },
+          { sql: `DROP TABLE users`, args: [] },
+          { sql: `ALTER TABLE users_new RENAME TO users`, args: [] },
+        ],
+        'write'
+      );
+      await db.execute('PRAGMA foreign_keys = ON');
+    }
+  } catch (err) {
+    console.warn('[MAKAccounts] Users role constraint migration skipped:', err instanceof Error ? err.message : err);
+    try {
+      await db.execute('PRAGMA foreign_keys = ON');
+    } catch {
+      // ignore
+    }
   }
 }
 

@@ -3,10 +3,11 @@ import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { isRunningOnVercel } from './db.ts';
 import { store, type StoredUserRow } from './store.ts';
-import type { UserPublic } from '../src/shared/types.ts';
+import type { AccountConfig, UserPublic, UserRole } from '../src/shared/types.ts';
 
 export const BCRYPT_ROUNDS = 12;
 export const MIN_PASSWORD_LENGTH = 10;
+export const MIN_VIEWER_PASSWORD_LENGTH = 6;
 export const SESSION_COOKIE_NAME = 'makaccounts_sid';
 export const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 export const ABSOLUTE_TIMEOUT_MS = 8 * 60 * 60 * 1000; // 8 hours
@@ -55,9 +56,14 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
   return bcrypt.compare(password, hash);
 }
 
-export function validatePasswordStrength(password: string): string | null {
-  if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) {
-    return `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`;
+export function getMinPasswordLength(role: UserRole = 'accountant'): number {
+  return role === 'viewer' ? MIN_VIEWER_PASSWORD_LENGTH : MIN_PASSWORD_LENGTH;
+}
+
+export function validatePasswordStrength(password: string, role: UserRole = 'accountant'): string | null {
+  const minLen = getMinPasswordLength(role);
+  if (typeof password !== 'string' || password.length < minLen) {
+    return `Password must be at least ${minLen} characters long.`;
   }
   if (password.length > 128) {
     return 'Password must not exceed 128 characters.';
@@ -312,6 +318,27 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
     return;
   }
   next();
+}
+
+export function requireWriteAccess(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  if (req.user.role === 'viewer') {
+    res.status(403).json({ error: 'Committee Viewer accounts have read-only access.' });
+    return;
+  }
+  next();
+}
+
+export function scrubAccountForUser(account: AccountConfig, user: UserPublic): AccountConfig {
+  if (user.role !== 'viewer') return account;
+  return {
+    ...account,
+    spreadsheet_id: null,
+    spreadsheet_url: null,
+  };
 }
 
 export function verifyCsrf(req: AuthenticatedRequest, res: Response, next: NextFunction): void {

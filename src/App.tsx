@@ -248,6 +248,13 @@ export default function App() {
   ];
 
   const visibleNav = navItems.filter((item) => !item.adminOnly || user.role === 'admin');
+  const isViewer = user.role === 'viewer';
+  const roleLabel =
+    user.role === 'viewer'
+      ? 'Committee Viewer'
+      : user.role === 'admin'
+        ? 'Admin'
+        : 'Accountant';
   const isSF = activeAccount?.code === 'SF';
 
   const breadcrumbLabel = (() => {
@@ -350,8 +357,8 @@ export default function App() {
       <div className="border-t border-slate-200 p-4 space-y-2.5 bg-slate-50/70">
         <div>
           <p className="text-xs font-semibold text-slate-900 truncate">{user.username}</p>
-          <p className="text-[11px] text-slate-500 capitalize">
-            {user.role} · FY {fy.label}
+          <p className="text-[11px] text-slate-500">
+            {roleLabel} · FY {fy.label}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -418,24 +425,28 @@ export default function App() {
                 {activeAccount.display_name} ({activeAccount.code})
               </span>
             )}
-            {activeAccount && (
-              <Button
-                size="sm"
-                onClick={() =>
-                  openAddEntryForAccount(
-                    activeAccount.code,
-                    screen === 'ledger' && ledger ? ledger.firstDateISO : undefined
-                  )
-                }
-                className={
-                  isSF
-                    ? 'bg-blue-800 hover:bg-blue-900 text-white'
-                    : 'bg-emerald-800 hover:bg-emerald-900 text-white'
-                }
-              >
-                <Plus className="h-4 w-4" />
-                Add Entry
-              </Button>
+            {isViewer ? (
+              <span className="text-xs font-medium text-slate-500">Read-Only</span>
+            ) : (
+              activeAccount && (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    openAddEntryForAccount(
+                      activeAccount.code,
+                      screen === 'ledger' && ledger ? ledger.firstDateISO : undefined
+                    )
+                  }
+                  className={
+                    isSF
+                      ? 'bg-blue-800 hover:bg-blue-900 text-white'
+                      : 'bg-emerald-800 hover:bg-emerald-900 text-white'
+                  }
+                >
+                  <Plus className="h-4 w-4" />
+                  Add Entry
+                </Button>
+              )
             )}
           </div>
         </header>
@@ -447,6 +458,7 @@ export default function App() {
               fy={fy}
               activeAccountCode={activeAccount?.code || 'MA'}
               loading={dashboardLoading}
+              readOnly={isViewer}
               onSelectAccount={handleSelectAccount}
               onOpenLedger={(code, monthTab) => {
                 handleSelectAccount(code);
@@ -462,6 +474,7 @@ export default function App() {
               ledger={ledger}
               fy={fy}
               loading={ledgerLoading}
+              readOnly={isViewer}
               onSelectMonth={(tab) => setSelectedMonth(tab)}
               onBackToDashboard={() => setScreen('dashboard')}
               onOpenAddEntry={(prefillDate) =>
@@ -501,7 +514,7 @@ export default function App() {
       </div>
 
       {/* Add / Edit Entry Modal */}
-      {activeAccount && (
+      {!isViewer && activeAccount && (
         <EntryModal
           open={entryModalOpen}
           mode={entryModalMode}
@@ -526,7 +539,7 @@ export default function App() {
       )}
 
       {/* Delete Entry Modal */}
-      {activeAccount && (
+      {!isViewer && activeAccount && (
         <DeleteEntryModal
           open={Boolean(deleteTarget)}
           account={activeAccount}
@@ -543,6 +556,7 @@ export default function App() {
       {/* Change Password Modal */}
       <ChangePasswordModal
         open={changePwOpen}
+        userRole={user.role}
         onClose={() => setChangePwOpen(false)}
         onSuccess={(updatedUser, newCsrf) => {
           setUser(updatedUser);

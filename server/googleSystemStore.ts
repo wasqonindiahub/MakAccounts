@@ -136,12 +136,14 @@ async function withSheetsRetry<T>(fn: () => Promise<T>, maxAttempts = 4): Promis
   throw lastErr;
 }
 
-// Short read-through cache for fast serverless auth/account lookups (invalidated on every write)
+// 60-second read-through cache + in-flight deduplication for auth/account lookups (invalidated on every write)
 let initDone = false;
 let initPromise: Promise<void> | null = null;
 let usersCache: { data: StoredUserRow[]; expiresAt: number } | null = null;
 let accountsCache: { data: AccountConfig[]; expiresAt: number } | null = null;
-const CACHE_TTL_MS = 10_000;
+let usersInFlight: Promise<StoredUserRow[]> | null = null;
+let accountsInFlight: Promise<AccountConfig[]> | null = null;
+const CACHE_TTL_MS = 60_000;
 
 export function invalidateSystemSheetCache(): void {
   usersCache = null;
@@ -335,11 +337,14 @@ function rowToUser(r: unknown[]): StoredUserRow {
   } catch {
     allowed = [];
   }
+  const rawRole = String(r[3] || 'accountant').trim();
+  const role: UserRole =
+    rawRole === 'admin' || rawRole === 'accountant' || rawRole === 'viewer' ? rawRole : 'viewer';
   return {
     id: Number(r[0]),
     username: String(r[1] || ''),
     password_hash: String(r[2] || ''),
-    role: (String(r[3] || 'accountant') as UserRole),
+    role,
     allowed_accounts: allowed,
     is_active: String(r[5] || '1') === '1' || String(r[5] || '').toLowerCase() === 'true',
     must_change_password: String(r[6] || '0') === '1' || String(r[6] || '').toLowerCase() === 'true',
@@ -357,18 +362,26 @@ export const googleSystemStore = {
     if (accountsCache && Date.now() < accountsCache.expiresAt) {
       return accountsCache.data;
     }
-    const sheets = getSheetsClient();
-    const res = await withSheetsRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId: getSystemSpreadsheetId(),
-        range: `'${SYSTEM_TABS.accounts.title}'!A2:K200`,
-      })
-    );
-    const list = (res.data.values || [])
-      .filter((r) => String(r[0] || '').trim().length > 0)
-      .map(rowToAccount);
-    accountsCache = { data: list, expiresAt: Date.now() + CACHE_TTL_MS };
-    return list;
+    if (accountsInFlight) return accountsInFlight;
+
+    accountsInFlight = (async () => {
+      const sheets = getSheetsClient();
+      const res = await withSheetsRetry(() =>
+        sheets.spreadsheets.values.get({
+          spreadsheetId: getSystemSpreadsheetId(),
+          range: `'${SYSTEM_TABS.accounts.title}'!A2:K200`,
+        })
+      );
+      const list = (res.data.values || [])
+        .filter((r) => String(r[0] || '').trim().length > 0)
+        .map(rowToAccount);
+      accountsCache = { data: list, expiresAt: Date.now() + CACHE_TTL_MS };
+      return list;
+    })().finally(() => {
+      accountsInFlight = null;
+    });
+
+    return accountsInFlight;
   },
 
   async getAccount(code: string): Promise<AccountConfig | null> {
@@ -470,18 +483,26 @@ export const googleSystemStore = {
     if (usersCache && Date.now() < usersCache.expiresAt) {
       return usersCache.data;
     }
-    const sheets = getSheetsClient();
-    const res = await withSheetsRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId: getSystemSpreadsheetId(),
-        range: `'${SYSTEM_TABS.users.title}'!A2:L500`,
-      })
-    );
-    const list = (res.data.values || [])
-      .filter((r) => String(r[0] || '').trim().length > 0)
-      .map(rowToUser);
-    usersCache = { data: list, expiresAt: Date.now() + CACHE_TTL_MS };
-    return list;
+    if (usersInFlight) return usersInFlight;
+
+    usersInFlight = (async () => {
+      const sheets = getSheetsClient();
+      const res = await withSheetsRetry(() =>
+        sheets.spreadsheets.values.get({
+          spreadsheetId: getSystemSpreadsheetId(),
+          range: `'${SYSTEM_TABS.users.title}'!A2:L500`,
+        })
+      );
+      const list = (res.data.values || [])
+        .filter((r) => String(r[0] || '').trim().length > 0)
+        .map(rowToUser);
+      usersCache = { data: list, expiresAt: Date.now() + CACHE_TTL_MS };
+      return list;
+    })().finally(() => {
+      usersInFlight = null;
+    });
+
+    return usersInFlight;
   },
 
   async getUserById(id: number): Promise<StoredUserRow | null> {

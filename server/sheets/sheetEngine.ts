@@ -76,11 +76,37 @@ async function withInProcessLock<T>(accountCode: string, fn: () => Promise<T>): 
   }
 }
 
+// ---------------------------------------------------------------------------
+// 60-second Google Sheets year-snapshot cache + in-flight deduplication
+// Reduces committee-wide reads to ~1 batchGet/min per account (well under 60/min)
+// while invalidating immediately on every ledger write.
+// ---------------------------------------------------------------------------
+const LEDGER_CACHE_TTL_MS = 60_000;
+const accountYearCache = new Map<string, { months: MonthLedgerData[]; expiresAt: number }>();
+const accountYearInFlight = new Map<string, Promise<MonthLedgerData[]>>();
+
+export function invalidateAccountLedgerCache(accountCode?: string): void {
+  if (!accountCode) {
+    accountYearCache.clear();
+    return;
+  }
+  const prefix = `${accountCode.toUpperCase()}:`;
+  for (const key of accountYearCache.keys()) {
+    if (key.startsWith(prefix)) {
+      accountYearCache.delete(key);
+    }
+  }
+}
+
 export async function withAccountLock<T>(accountCode: string, fn: () => Promise<T>): Promise<T> {
   return withInProcessLock(accountCode, async () => {
     // When using SQLite/Turso, also acquire the distributed write_locks row
     if (useGoogleSystemStore()) {
-      return fn();
+      try {
+        return await fn();
+      } finally {
+        invalidateAccountLedgerCache(accountCode);
+      }
     }
 
     const ownerToken = crypto.randomBytes(16).toString('hex');
@@ -119,6 +145,7 @@ export async function withAccountLock<T>(accountCode: string, fn: () => Promise<
     try {
       return await fn();
     } finally {
+      invalidateAccountLedgerCache(accountCode);
       await dbExecute('DELETE FROM write_locks WHERE account_code = ? AND owner_token = ?', [
         accountCode,
         ownerToken,
@@ -286,7 +313,8 @@ export interface DuplicateVoucherCheck {
 export async function checkDuplicateVoucher(
   accountCode: string,
   voucherNo: string,
-  exclude?: { monthTab: string; sheetRow: number }
+  exclude?: { monthTab: string; sheetRow: number },
+  options?: { bypassCache?: boolean }
 ): Promise<DuplicateVoucherCheck> {
   const cleaned = voucherNo.trim();
   if (!cleaned) return { isDuplicate: false };
@@ -295,7 +323,7 @@ export async function checkDuplicateVoucher(
   if (!account) throw new Error(`Unknown account: ${accountCode}`);
 
   if (account.backend_mode === 'google_sheets') {
-    const allMonths = await readAllMonthsForAccount(account);
+    const allMonths = await readAllMonthsForAccount(account, getActiveFyConfig(), options);
     for (const month of allMonths) {
       for (const row of month.rows) {
         if (
@@ -428,14 +456,22 @@ async function getLocalMonthOpeningBalance(
 // ---------------------------------------------------------------------------
 export async function readMonthLedger(
   accountCode: string,
-  monthTab: string
+  monthTab: string,
+  options?: { bypassCache?: boolean }
 ): Promise<MonthLedgerData> {
   const account = await store.getAccount(accountCode);
   if (!account) throw new Error(`Account not found: ${accountCode}`);
-  const def = getMonthDefByTab(monthTab);
+  const fy = getActiveFyConfig();
+  const def = getMonthDefByTab(monthTab, fy);
   if (!def) throw new Error(`Invalid month tab: ${monthTab}`);
 
   if (account.backend_mode === 'google_sheets' && account.spreadsheet_id) {
+    if (options?.bypassCache) {
+      return readMonthFromGoogleSheets(account, def);
+    }
+    const allMonths = await readAllMonthsForAccount(account, fy);
+    const matched = allMonths[def.index];
+    if (matched) return matched;
     return readMonthFromGoogleSheets(account, def);
   }
   return readMonthFromLocalLedger(account, def);
@@ -754,7 +790,8 @@ async function readMonthFromGoogleSheets(
  */
 async function readAllMonthsForAccount(
   account: AccountConfig,
-  fy: FinancialYearConfig = getActiveFyConfig()
+  fy: FinancialYearConfig = getActiveFyConfig(),
+  options?: { bypassCache?: boolean }
 ): Promise<MonthLedgerData[]> {
   if (account.backend_mode !== 'google_sheets' || !account.spreadsheet_id) {
     const results: MonthLedgerData[] = [];
@@ -764,47 +801,81 @@ async function readAllMonthsForAccount(
     return results;
   }
 
-  const { sheets } = getGoogleClients();
   const spreadsheetId = account.spreadsheet_id;
-  const ranges = fy.months.map((m) => `'${m.tabName}'!A1:H250`);
+  const cacheKey = `${account.code.toUpperCase()}:${spreadsheetId}:${fy.startMonth}:${fy.endMonth}`;
 
-  try {
-    const res = await withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId,
-        ranges,
-        valueRenderOption: 'UNFORMATTED_VALUE',
-        dateTimeRenderOption: 'SERIAL_NUMBER',
-      })
-    );
-    const valueRanges = res.data.valueRanges || [];
-    return fy.months.map((def, idx) =>
-      parseGoogleMonthSheetValues(account, def, valueRanges[idx]?.values || [])
-    );
-  } catch (err) {
-    if (isGoogleQuotaError(err)) {
-      throw new Error(
-        'Google Sheets API read rate limit reached (60 reads/min). Please wait 30 seconds and try again.'
-      );
+  if (!options?.bypassCache) {
+    const cached = accountYearCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.months;
     }
-    // If one or more tabs are missing (unprovisioned sheet), fall back per-tab to pinpoint which tabs exist
-    const results: MonthLedgerData[] = [];
-    for (const def of fy.months) {
-      results.push(await readMonthFromGoogleSheets(account, def));
+    const inFlight = accountYearInFlight.get(cacheKey);
+    if (inFlight) {
+      return inFlight;
     }
-    return results;
   }
+
+  const fetchPromise = (async (): Promise<MonthLedgerData[]> => {
+    const { sheets } = getGoogleClients();
+    const ranges = fy.months.map((m) => `'${m.tabName}'!A1:H250`);
+
+    try {
+      const res = await withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId,
+          ranges,
+          valueRenderOption: 'UNFORMATTED_VALUE',
+          dateTimeRenderOption: 'SERIAL_NUMBER',
+        })
+      );
+      const valueRanges = res.data.valueRanges || [];
+      const parsed = fy.months.map((def, idx) =>
+        parseGoogleMonthSheetValues(account, def, valueRanges[idx]?.values || [])
+      );
+      accountYearCache.set(cacheKey, {
+        months: parsed,
+        expiresAt: Date.now() + LEDGER_CACHE_TTL_MS,
+      });
+      return parsed;
+    } catch (err) {
+      if (isGoogleQuotaError(err)) {
+        throw new Error(
+          'Google Sheets API read rate limit reached (60 reads/min). Please wait 30 seconds and try again.'
+        );
+      }
+      // If one or more tabs are missing (unprovisioned sheet), fall back per-tab to pinpoint which tabs exist
+      const results: MonthLedgerData[] = [];
+      for (const def of fy.months) {
+        results.push(await readMonthFromGoogleSheets(account, def));
+      }
+      return results;
+    }
+  })();
+
+  if (!options?.bypassCache) {
+    accountYearInFlight.set(cacheKey, fetchPromise);
+    fetchPromise.finally(() => {
+      if (accountYearInFlight.get(cacheKey) === fetchPromise) {
+        accountYearInFlight.delete(cacheKey);
+      }
+    });
+  }
+
+  return fetchPromise;
 }
 
 // ---------------------------------------------------------------------------
 // SUMMARY
 // ---------------------------------------------------------------------------
-export async function readAccountSummary(accountCode: string): Promise<AccountSummaryData> {
+export async function readAccountSummary(
+  accountCode: string,
+  options?: { bypassCache?: boolean }
+): Promise<AccountSummaryData> {
   const account = await store.getAccount(accountCode);
   if (!account) throw new Error(`Account not found: ${accountCode}`);
 
   const fy = getActiveFyConfig();
-  const allLedgers = await readAllMonthsForAccount(account, fy);
+  const allLedgers = await readAllMonthsForAccount(account, fy, options);
   const todayISO = getTodayISOInIST();
   const months: SummaryMonthRow[] = [];
   let totalReceipts = 0;
@@ -871,7 +942,9 @@ export async function addEntry(
     const account = await store.getAccount(accountCode);
     if (!account) throw new Error(`Account not found: ${accountCode}`);
 
-    const dupCheck = await checkDuplicateVoucher(accountCode, payload.voucherNo);
+    const dupCheck = await checkDuplicateVoucher(accountCode, payload.voucherNo, undefined, {
+      bypassCache: true,
+    });
     if (dupCheck.isDuplicate) {
       if (!payload.overrideDuplicateVoucher || !payload.duplicateReason?.trim()) {
         const err = new Error(
@@ -883,7 +956,7 @@ export async function addEntry(
       }
     }
 
-    const beforeLedger = await readMonthLedger(accountCode, monthDef.tabName);
+    const beforeLedger = await readMonthLedger(accountCode, monthDef.tabName, { bypassCache: true });
     if (!beforeLedger.structureValid) {
       throw new Error(
         `Write blocked — sheet integrity check failed for ${monthDef.tabName}: ${beforeLedger.structureError}`
@@ -941,7 +1014,7 @@ export async function addEntry(
       insertedRow = result.insertedRow;
     }
 
-    const afterLedger = await readMonthLedger(accountCode, monthDef.tabName);
+    const afterLedger = await readMonthLedger(accountCode, monthDef.tabName, { bypassCache: true });
     const expectedClosing = roundMoney(
       afterLedger.openingBalance + afterLedger.totalReceipts - afterLedger.totalExpenses
     );
@@ -1325,7 +1398,7 @@ export async function editEntry(
     const account = await store.getAccount(accountCode);
     if (!account) throw new Error(`Account not found: ${accountCode}`);
 
-    const currentLedger = await readMonthLedger(accountCode, monthTab);
+    const currentLedger = await readMonthLedger(accountCode, monthTab, { bypassCache: true });
     if (!currentLedger.structureValid) {
       throw new Error(`Write blocked — sheet integrity check failed: ${currentLedger.structureError}`);
     }
@@ -1335,10 +1408,12 @@ export async function editEntry(
       throw new Error(`No editable entry found at ${monthTab} row ${sheetRow}.`);
     }
 
-    const dupCheck = await checkDuplicateVoucher(accountCode, payload.voucherNo, {
-      monthTab,
-      sheetRow,
-    });
+    const dupCheck = await checkDuplicateVoucher(
+      accountCode,
+      payload.voucherNo,
+      { monthTab, sheetRow },
+      { bypassCache: true }
+    );
     if (dupCheck.isDuplicate) {
       if (!payload.overrideDuplicateVoucher || !payload.duplicateReason?.trim()) {
         const err = new Error(
@@ -1411,7 +1486,7 @@ export async function editEntry(
         );
       }
 
-      const afterLedger = await readMonthLedger(accountCode, monthTab);
+      const afterLedger = await readMonthLedger(accountCode, monthTab, { bypassCache: true });
       if (!afterLedger.dateCheck.ok || !afterLedger.structureValid) {
         throw new Error('Post-edit verification failed.');
       }
@@ -1441,7 +1516,7 @@ export async function editEntry(
     const oldMonthDef = getMonthDefByTab(monthTab)!;
     await performDeleteInternal(account, oldMonthDef, currentLedger, existingRow);
 
-    const targetMonthLedger = await readMonthLedger(accountCode, newMonthDef.tabName);
+    const targetMonthLedger = await readMonthLedger(accountCode, newMonthDef.tabName, { bypassCache: true });
     if (!targetMonthLedger.structureValid) {
       throw new Error(
         `Target month ${newMonthDef.tabName} failed structure check: ${targetMonthLedger.structureError}`
@@ -1483,7 +1558,7 @@ export async function editEntry(
       newSheetRow = res.sheetRow;
     }
 
-    const afterLedger = await readMonthLedger(accountCode, newMonthDef.tabName);
+    const afterLedger = await readMonthLedger(accountCode, newMonthDef.tabName, { bypassCache: true });
     await writeAuditLog({
       account: accountCode,
       monthTab: newMonthDef.tabName,
@@ -1531,7 +1606,7 @@ export async function deleteEntry(
     const monthDef = getMonthDefByTab(monthTab);
     if (!monthDef) throw new Error(`Invalid month tab: ${monthTab}`);
 
-    const currentLedger = await readMonthLedger(accountCode, monthTab);
+    const currentLedger = await readMonthLedger(accountCode, monthTab, { bypassCache: true });
     if (!currentLedger.structureValid) {
       throw new Error(`Delete blocked — sheet integrity check failed: ${currentLedger.structureError}`);
     }
@@ -1553,7 +1628,7 @@ export async function deleteEntry(
 
     const deletedRowCompletely = await performDeleteInternal(account, monthDef, currentLedger, targetRow);
 
-    const afterLedger = await readMonthLedger(accountCode, monthTab);
+    const afterLedger = await readMonthLedger(accountCode, monthTab, { bypassCache: true });
     if (!afterLedger.dateCheck.ok || !afterLedger.structureValid) {
       throw new Error('Post-delete verification failed.');
     }
@@ -2015,7 +2090,7 @@ export async function runAccountHealthCheck(
   if (!account) throw new Error(`Account not found: ${accountCode}`);
 
   const fy = getActiveFyConfig();
-  const allLedgers = await readAllMonthsForAccount(account, fy);
+  const allLedgers = await readAllMonthsForAccount(account, fy, { bypassCache: true });
   const months: MonthHealthResult[] = [];
   let expectedOpening = roundMoney(account.opening_balance);
   let overallOk = true;

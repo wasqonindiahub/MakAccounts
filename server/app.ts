@@ -17,6 +17,8 @@ import {
   requireAdmin,
   requireAuth,
   requirePasswordChanged,
+  requireWriteAccess,
+  scrubAccountForUser,
   setSessionCookie,
   userHasAccountAccess,
   validatePasswordStrength,
@@ -62,7 +64,7 @@ const loginSchema = z.object({
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required'),
-  newPassword: z.string().min(10, 'New password must be at least 10 characters').max(128),
+  newPassword: z.string().min(6, 'New password must be at least 6 characters').max(128),
 });
 
 const entrySchema = z.object({
@@ -94,21 +96,22 @@ const createUserSchema = z.object({
       /^[a-zA-Z0-9._-]+$/,
       'Username may only contain letters, numbers, dots, underscores, and hyphens'
     ),
-  password: z.string().min(10, 'Password must be at least 10 characters').max(128),
-  role: z.enum(['admin', 'accountant']),
+  password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+  role: z.enum(['admin', 'accountant', 'viewer']),
   allowed_accounts: z.array(z.string().trim().min(1)).min(1, 'Select at least one account'),
-  must_change_password: z.boolean().optional().default(true),
+  must_change_password: z.boolean().optional(),
 });
 
 const updateUserSchema = z.object({
-  role: z.enum(['admin', 'accountant']).optional(),
+  role: z.enum(['admin', 'accountant', 'viewer']).optional(),
   allowed_accounts: z.array(z.string().trim().min(1)).min(1).optional(),
   is_active: z.boolean().optional(),
   unlock: z.boolean().optional(),
 });
 
 const resetPasswordSchema = z.object({
-  newPassword: z.string().min(10, 'Temporary password must be at least 10 characters').max(128),
+  newPassword: z.string().min(6, 'Temporary password must be at least 6 characters').max(128),
+  mustChangePassword: z.boolean().optional(),
 });
 
 const openingBalanceSchema = z.object({
@@ -197,7 +200,9 @@ export async function createExpressApp(): Promise<Express> {
       const initialized = await hasAnyUsers();
       const allAccounts = await store.listAccounts();
       const visibleAccounts = req.user
-        ? allAccounts.filter((a) => userHasAccountAccess(req.user!, a.code))
+        ? allAccounts
+            .filter((a) => userHasAccountAccess(req.user!, a.code))
+            .map((a) => scrubAccountForUser(a, req.user!))
         : [];
 
       res.json({
@@ -375,9 +380,9 @@ export async function createExpressApp(): Promise<Express> {
       });
 
       const userPub = mapUserPublic(cleanUser);
-      const visibleAccounts = (await store.listAccounts()).filter((a) =>
-        userHasAccountAccess(userPub, a.code)
-      );
+      const visibleAccounts = (await store.listAccounts())
+        .filter((a) => userHasAccountAccess(userPub, a.code))
+        .map((a) => scrubAccountForUser(a, userPub));
 
       res.json({
         user: userPub,
@@ -412,6 +417,11 @@ export async function createExpressApp(): Promise<Express> {
         }
 
         const { currentPassword, newPassword } = parsed.data;
+        const pwErr = validatePasswordStrength(newPassword, req.user!.role);
+        if (pwErr) {
+          res.status(400).json({ error: pwErr });
+          return;
+        }
         if (currentPassword === newPassword) {
           res.status(400).json({ error: 'New password must be different from your current password.' });
           return;
@@ -474,9 +484,9 @@ export async function createExpressApp(): Promise<Express> {
     requirePasswordChanged,
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
-        const accounts = (await store.listAccounts()).filter((a) =>
-          userHasAccountAccess(req.user!, a.code)
-        );
+        const accounts = (await store.listAccounts())
+          .filter((a) => userHasAccountAccess(req.user!, a.code))
+          .map((a) => scrubAccountForUser(a, req.user!));
         res.json({ accounts });
       } catch (err) {
         next(err);
@@ -493,7 +503,13 @@ export async function createExpressApp(): Promise<Express> {
         const allowed = (await store.listAccounts()).filter((a) =>
           userHasAccountAccess(req.user!, a.code)
         );
-        const summaries = await Promise.all(allowed.map((acc) => readAccountSummary(acc.code)));
+        const summaries = (await Promise.all(allowed.map((acc) => readAccountSummary(acc.code)))).map(
+          (s) => ({ ...s, account: scrubAccountForUser(s.account, req.user!) })
+        );
+        res.setHeader(
+          'Cache-Control',
+          req.user!.role === 'viewer' ? 'private, max-age=30' : 'no-store'
+        );
         res.json({ summaries });
       } catch (err) {
         next(err);
@@ -510,7 +526,11 @@ export async function createExpressApp(): Promise<Express> {
         const code = getParamStr(req.params.code).toUpperCase();
         if (!(await checkAccountGuard(req, res, code))) return;
         const summary = await readAccountSummary(code);
-        res.json(summary);
+        res.setHeader(
+          'Cache-Control',
+          req.user!.role === 'viewer' ? 'private, max-age=30' : 'no-store'
+        );
+        res.json({ ...summary, account: scrubAccountForUser(summary.account, req.user!) });
       } catch (err) {
         next(err);
       }
@@ -531,7 +551,11 @@ export async function createExpressApp(): Promise<Express> {
           return;
         }
         const ledger = await readMonthLedger(code, monthTab);
-        res.json(ledger);
+        res.setHeader(
+          'Cache-Control',
+          req.user!.role === 'viewer' ? 'private, max-age=30' : 'no-store'
+        );
+        res.json({ ...ledger, account: scrubAccountForUser(ledger.account, req.user!) });
       } catch (err) {
         next(err);
       }
@@ -542,6 +566,7 @@ export async function createExpressApp(): Promise<Express> {
     '/api/accounts/:code/check-voucher',
     requireAuth,
     requirePasswordChanged,
+    requireWriteAccess,
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const code = getParamStr(req.params.code).toUpperCase();
@@ -563,6 +588,7 @@ export async function createExpressApp(): Promise<Express> {
     '/api/accounts/:code/entries',
     requireAuth,
     requirePasswordChanged,
+    requireWriteAccess,
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const code = getParamStr(req.params.code).toUpperCase();
@@ -598,6 +624,7 @@ export async function createExpressApp(): Promise<Express> {
     '/api/accounts/:code/months/:monthTab/entries/:sheetRow',
     requireAuth,
     requirePasswordChanged,
+    requireWriteAccess,
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const code = getParamStr(req.params.code).toUpperCase();
@@ -639,6 +666,7 @@ export async function createExpressApp(): Promise<Express> {
     '/api/accounts/:code/months/:monthTab/entries/:sheetRow',
     requireAuth,
     requirePasswordChanged,
+    requireWriteAccess,
     async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
       try {
         const code = getParamStr(req.params.code).toUpperCase();
@@ -733,6 +761,12 @@ export async function createExpressApp(): Promise<Express> {
           return;
         }
 
+        const pwErr = validatePasswordStrength(parsed.data.password, parsed.data.role);
+        if (pwErr) {
+          res.status(400).json({ error: pwErr });
+          return;
+        }
+
         const existing = await store.getUserByUsername(parsed.data.username);
         if (existing) {
           res.status(409).json({ error: `Username "${parsed.data.username}" already exists.` });
@@ -740,12 +774,13 @@ export async function createExpressApp(): Promise<Express> {
         }
 
         const hash = await hashPassword(parsed.data.password);
+        const defaultMustChange = parsed.data.role !== 'viewer';
         const created = await store.createUser({
           username: parsed.data.username,
           password_hash: hash,
           role: parsed.data.role,
           allowed_accounts: allowed,
-          must_change_password: parsed.data.must_change_password,
+          must_change_password: parsed.data.must_change_password ?? defaultMustChange,
         });
 
         res.status(201).json({ user: mapUserPublic(created, true) });
@@ -785,7 +820,8 @@ export async function createExpressApp(): Promise<Express> {
         }
         if (
           target.role === 'admin' &&
-          (parsed.data.role === 'accountant' || parsed.data.is_active === false)
+          ((parsed.data.role !== undefined && parsed.data.role !== 'admin') ||
+            parsed.data.is_active === false)
         ) {
           const allUsers = await store.listUsers();
           const activeAdmins = allUsers.filter((u) => u.role === 'admin' && u.is_active);
@@ -849,10 +885,16 @@ export async function createExpressApp(): Promise<Express> {
           return;
         }
 
+        const pwErr = validatePasswordStrength(parsed.data.newPassword, target.role);
+        if (pwErr) {
+          res.status(400).json({ error: pwErr });
+          return;
+        }
+
         const newHash = await hashPassword(parsed.data.newPassword);
         await store.updateUser(userId, {
           password_hash: newHash,
-          must_change_password: true,
+          must_change_password: parsed.data.mustChangePassword ?? target.role !== 'viewer',
           failed_attempts: 0,
           locked_until: null,
           bump_session_version: true,

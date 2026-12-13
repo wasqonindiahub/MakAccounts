@@ -9,6 +9,7 @@ interface DashboardViewProps {
   fy: FinancialYearConfig;
   activeAccountCode: string;
   loading: boolean;
+  readOnly?: boolean;
   onSelectAccount: (code: string) => void;
   onOpenLedger: (accountCode: string, monthTab: string) => void;
   onOpenAddEntry: (accountCode: string) => void;
@@ -19,6 +20,7 @@ export function DashboardView({
   fy,
   activeAccountCode,
   loading,
+  readOnly = false,
   onSelectAccount,
   onOpenLedger,
   onOpenAddEntry,
@@ -100,17 +102,19 @@ export function DashboardView({
                     </h3>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        onSelectAccount(sum.account.code);
-                        onOpenAddEntry(sum.account.code);
-                      }}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Add Entry
-                    </Button>
+                    {!readOnly && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          onSelectAccount(sum.account.code);
+                          onOpenAddEntry(sum.account.code);
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add Entry
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant={isSelected ? 'default' : 'secondary'}
@@ -203,7 +207,7 @@ export function DashboardView({
                 </button>
               </div>
 
-              {activeSummary.account.spreadsheet_url && (
+              {!readOnly && activeSummary.account.spreadsheet_url && (
                 <a
                   href={activeSummary.account.spreadsheet_url}
                   target="_blank"
@@ -361,7 +365,10 @@ export function DashboardView({
           </div>
 
           <div className="border-t border-slate-200 bg-slate-50 px-6 py-3 text-xs text-slate-500">
-            All balances carry forward sequentially from {fy.firstMonthTab} to {fy.months[fy.months.length - 1]?.tabName}. Click any month row to inspect its daily ledger or record receipts and expenses.
+            All balances carry forward sequentially from {fy.firstMonthTab} to {fy.months[fy.months.length - 1]?.tabName}.{' '}
+            {readOnly
+              ? 'Click any month row to inspect its daily ledger or export a PDF statement.'
+              : 'Click any month row to inspect its daily ledger or record receipts and expenses.'}
           </div>
         </section>
       )}

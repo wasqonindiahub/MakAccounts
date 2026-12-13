@@ -5,7 +5,7 @@ import {
   ASSOCIATION_NAME,
   type FinancialYearConfig,
 } from '../shared/constants.ts';
-import type { AccountConfig, UserPublic } from '../shared/types.ts';
+import type { AccountConfig, UserPublic, UserRole } from '../shared/types.ts';
 import { api, ApiError } from '../lib/api.ts';
 import { Button, Input, Label, Modal } from './ui/primitives.tsx';
 
@@ -76,11 +76,13 @@ export function AuthScreen({
     }
   };
 
+  const forcedMinLen = mustChangePasswordUser?.role === 'viewer' ? 6 : 10;
+
   const handleForcedPasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (password.length < 10) {
-      setError('New password must be at least 10 characters long.');
+    if (password.length < forcedMinLen) {
+      setError(`New password must be at least ${forcedMinLen} characters long.`);
       return;
     }
     if (password !== confirmPassword) {
@@ -122,7 +124,7 @@ export function AuthScreen({
               <div className="mb-5">
                 <h2 className="text-lg font-semibold text-slate-900">Password update required</h2>
                 <p className="mt-1 text-sm text-slate-600">
-                  Signed in as <span className="font-semibold text-slate-900">{mustChangePasswordUser.username}</span>. Set a new password (minimum 10 characters) to continue.
+                  Signed in as <span className="font-semibold text-slate-900">{mustChangePasswordUser.username}</span>. Set a new password (minimum {forcedMinLen} characters) to continue.
                 </p>
               </div>
               <form onSubmit={handleForcedPasswordChange} className="space-y-4">
@@ -138,14 +140,14 @@ export function AuthScreen({
                   />
                 </div>
                 <div>
-                  <Label htmlFor="new-pw">New Password (min. 10 characters)</Label>
+                  <Label htmlFor="new-pw">New Password (min. {forcedMinLen} characters)</Label>
                   <Input
                     id="new-pw"
                     type={showPw ? 'text' : 'password'}
                     autoComplete="new-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    minLength={10}
+                    minLength={forcedMinLen}
                     required
                   />
                 </div>
@@ -157,7 +159,7 @@ export function AuthScreen({
                     autoComplete="new-password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    minLength={10}
+                    minLength={forcedMinLen}
                     required
                   />
                 </div>
@@ -245,9 +247,9 @@ export function AuthScreen({
           ) : (
             <>
               <div className="mb-5">
-                <h2 className="text-lg font-semibold text-slate-900">Accountant sign in</h2>
+                <h2 className="text-lg font-semibold text-slate-900">Sign in</h2>
                 <p className="mt-1 text-sm text-slate-600">
-                  Authorized association personnel only. All entries are logged.
+                  Authorized association accountants and committee members only.
                 </p>
               </div>
               <form onSubmit={handleLogin} className="space-y-4">
@@ -310,13 +312,16 @@ export function AuthScreen({
 
 export function ChangePasswordModal({
   open,
+  userRole = 'accountant',
   onClose,
   onSuccess,
 }: {
   open: boolean;
+  userRole?: UserRole;
   onClose: () => void;
   onSuccess: (user: UserPublic, csrfToken: string) => void;
 }) {
+  const minLen = userRole === 'viewer' ? 6 : 10;
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -326,8 +331,8 @@ export function ChangePasswordModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (newPassword.length < 10) {
-      setError('New password must be at least 10 characters.');
+    if (newPassword.length < minLen) {
+      setError(`New password must be at least ${minLen} characters.`);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -354,7 +359,7 @@ export function ChangePasswordModal({
       open={open}
       onClose={onClose}
       title="Change your password"
-      description="Minimum 10 characters. Changing your password rotates your active session."
+      description={`Minimum ${minLen} characters. Changing your password rotates your active session.`}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
@@ -374,7 +379,7 @@ export function ChangePasswordModal({
             type="password"
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
-            minLength={10}
+            minLength={minLen}
             required
           />
         </div>
@@ -385,7 +390,7 @@ export function ChangePasswordModal({
             type="password"
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
-            minLength={10}
+            minLength={minLen}
             required
           />
         </div>
